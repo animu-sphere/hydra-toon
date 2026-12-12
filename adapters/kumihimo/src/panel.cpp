@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "panel.hpp"
 
-#include <kumihimo/input/scroll.hpp>
-#include <kumihimo/render/paint.hpp>
+#include "embedded_views.hpp"
+
+#include <kumihimo/input/pointer.hpp>
+#include <kumihimo/ui/view_source.hpp>
 
 #include <algorithm>
 #include <cstdio>
+#include <fstream>
 #include <iostream>
+#include <iterator>
+#include <numeric>
+#include <sstream>
 #include <stdexcept>
 #include <type_traits>
 
@@ -15,23 +21,27 @@ namespace {
 
 namespace ui = kumihimo::authoring;
 
+constexpr std::size_t kIntervals = 120;
+constexpr float kSidebar = 300.0F;
+
 constexpr kumihimo::Color Rgb(int r, int g, int b, float a = 1) {
   return {r / 255.0F, g / 255.0F, b / 255.0F, a};
 }
 
-template <class T> T Take(kumihimo::Result<T> result, const char* operation) {
+template <class T>
+T Require(kumihimo::Result<T> result, const char* operation) {
   if (!result) {
-    for (const auto& d : result.diagnostics) {
+    for (const auto& d : result.diagnostics)
       std::cerr << d.code << " at '" << d.path << "': " << d.message << '\n';
-    }
     throw std::runtime_error(operation);
   }
   return std::move(*result.value);
 }
 
-std::string Format(const char* format, double value) {
-  char text[64];
-  std::snprintf(text, sizeof text, format, value);
+template <class... Arguments>
+std::string Format(const char* format, Arguments... arguments) {
+  char text[128];
+  std::snprintf(text, sizeof text, format, arguments...);
   return text;
 }
 
@@ -41,98 +51,123 @@ bool Contains(kumihimo::Rect rect, kumihimo::Point point) {
          point.y < rect.origin.y + rect.size.height;
 }
 
-// What the Inspector scrollbar observes: the ScrollView's accepted metrics and
-// the host's hover/focus feedback for its thumb.
-struct InspectorScrollbar {
-  ui::ScrollBox box;
-  bool hovered = false;
-  bool focused = false;
-};
+ui::ViewRecord Stat(std::string key, std::string name, std::string value) {
+  return {{"key", std::move(key)}, {"name", std::move(name)}, {"value", std::move(value)}};
+}
 
-ui::Element Workspace(const PanelState& state, float sidebar, kumihimo::Size size,
-    const InspectorScrollbar& scrollbar) {
-  using namespace kumihimo;
-  std::vector<ui::Element> properties;
-  const auto row = [&](const char* name, std::string value) {
-    properties.push_back(ui::Text(name, {.classes = {"muted"}}));
-    properties.push_back(ui::Text(std::move(value)));
+ui::ViewRecord Count(std::string key, std::string name, const UploadCount& count) {
+  return {{"key", std::move(key)}, {"name", std::move(name)},
+      {"last", std::to_string(count.last)}, {"session", std::to_string(count.session)}};
+}
+
+// The sources embedded at build time, or those of a folder for live edits.
+ui::ViewSources Sources(std::filesystem::path folder) {
+  return [folder = std::move(folder)](std::string_view file) -> std::optional<std::string> {
+    if (!folder.empty()) {
+      std::ifstream in(folder / std::filesystem::path(std::string(file)), std::ios::binary);
+      if (!in) return std::nullopt;
+      return std::string(std::istreambuf_iterator<char>(in), {});
+    }
+    for (const auto& view : views::kViews) {
+      if (view.file == file) return std::string(view.source);
+    }
+    return std::nullopt;
   };
-  row("Render", std::to_string(state.width) + " x " + std::to_string(state.height));
-  row("MSAA", std::to_string(state.samples) + "x");
-  row("Frame", std::to_string(state.frame));
-  row("Ring", std::to_string(state.generation));
-  row("Host", Format("%.2f ms", state.frame_ms));
-  row("Render", Format("%.2f ms", state.render_ms));
-  row("GPU", Format("%.2f ms", state.gpu_ms));
-  row("Readback", Format("%.0f bytes", static_cast<double>(state.readback_bytes)));
+}
 
-  auto inspector = ui::ScrollView(
-      {ui::Text("HYDRA TOON", {.classes = {"title"}}),
-          ui::Text("Lookdev viewport", {.classes = {"muted"}}),
-          ui::Text(state.handoff ? "GPU handoff" : "CPU readback", {.id = "path"}),
-          ui::Button("Switch path", "switch-path",
-              {.node = {.id = "switch", .classes = {"button"}}}),
-          ui::Text("Frame statistics", {.classes = {"heading"}}),
-          ui::Grid(std::move(properties),
-              {.id = "statistics",
-                  .style = {.grid_columns = std::vector<GridTrack>{
-                                GridTrack::points(64), GridTrack::fraction(1)},
-                      .grid_rows = std::vector<GridTrack>(8),
-                      .column_gap = 8.0F,
-                      .row_gap = 6.0F}}),
-          ui::Text("Right drag: orbit\nMiddle drag: pan\nWheel: zoom\nF: reset view\nSpace: switch path", {.classes = {"muted"}})},
-      {.id = "inspector",
-          .classes = {"inspector"},
-          .style = {.width = Dimension::points(0), .height = Dimension::points(size.height), .grow = 1.0F}});
-  // Beside, not inside, its ScrollView. The track keeps its width whether or
-  // not the content overflows, so measuring the thumb never rewraps content.
-  auto inspector_pane = ui::Row(
-      {std::move(inspector),
-          ui::VerticalScrollbar("Inspector scroll", scrollbar.box.viewport.height,
-              scrollbar.box.geometry, "scroll-inspector",
-              {.node = {.id = "inspector-scrollbar"},
-                  .hovered = scrollbar.hovered,
-                  .focused = scrollbar.focused})},
-      {.id = "inspector-pane", .style = {.background = Rgb(24, 28, 38)}});
-  auto scene = ui::Stack(
-      {ui::Column({}, {.id = "scene"}),
-          ui::Row(
-              {ui::Button("Reset", "reset-camera",
-                   {.node = {.id = "reset", .classes = {"button"}}}),
-                  ui::Button("+", "zoom-in",
-                      {.node = {.id = "zoom-in", .classes = {"button"}}}),
-                  ui::Button("-", "zoom-out",
-                      {.node = {.id = "zoom-out", .classes = {"button"}}})},
-              {.id = "toolbar",
-                  .style = {.margin = Edges{8, 8, 8, 8}, .padding = Edges{4, 4, 4, 4}, .gap = 4.0F, .background = Rgb(24, 28, 38, 0.9F), .corner_radius = 6.0F, .stack_horizontal = Align::start, .stack_vertical = Align::start}})},
-      {.id = "viewport", .style = {.overflow = Overflow::clip}});
-  const float handle = std::min(8.0F, size.width * 0.05F);
-  const float available = std::max(0.0F, size.width - handle);
-  return ui::HorizontalSplitPane(std::move(inspector_pane), std::move(scene), sidebar,
-      "resize-sidebar",
-      {.node = {.id = "workspace",
-           .style = {.overflow = Overflow::clip, .text = {.size = 13.0F}, .color = Rgb(225, 230, 240)}},
-          .limits = {std::min(176.0F, available * 0.55F),
-              std::min(96.0F, available * 0.45F), handle},
-          .label = "Resize inspector"});
+std::uint32_t Resolution(const std::string& key) {
+  return key == "r512" ? 512U : key == "r1024" ? 1024U : key == "r4096" ? 4096U : 2048U;
+}
+
+Toon::MaterialDebug MaterialView(const std::string& key) {
+  using M = Toon::MaterialDebug;
+  return key == "base_color" ? M::BaseColor
+       : key == "normal"     ? M::Normal
+       : key == "direct"     ? M::DirectLight
+       : key == "ambient"    ? M::Ambient
+       : key == "shadow"     ? M::Shadow
+                             : M::Surface;
 }
 
 } // namespace
 
-Panel::Panel()
-    : actions_{{"switch-path", "reset-camera", "zoom-in", "zoom-out", "resize-sidebar",
-          "scroll-inspector"}},
-      text_(std::make_unique<kumihimo::PlaceholderTextShaper>()) {
+// The names the workspace view reads, binds and requests, as runtime states.
+struct Panel::Names {
+  explicit Names(ui::Runtime& r)
+      : scene(r.state<std::string>("scene", "")),
+        device(r.state<std::string>("device", "")),
+        mode(r.state<std::string>("mode", "")),
+        path(r.state<std::string>("path", "")),
+        summary(r.state<std::string>("summary", "")),
+        frame_rows(r.state<std::vector<ui::ViewRecord>>("frame_rows", {})),
+        shadow_rows(r.state<std::vector<ui::ViewRecord>>("shadow_rows", {})),
+        draw_rows(r.state<std::vector<ui::ViewRecord>>("draw_rows", {})),
+        upload_rows(r.state<std::vector<ui::ViewRecord>>("upload_rows", {})),
+        session_rows(r.state<std::vector<ui::ViewRecord>>("session_rows", {})),
+        frame_series(r.state<std::vector<ui::PlotSeries>>("frame_series", {})),
+        min_inspector(r.state<float>("min_inspector", 176.0F)),
+        min_scene(r.state<float>("min_scene", 96.0F)),
+        handle(r.state<float>("handle", 8.0F)),
+        scrollbar_hovered(r.state<bool>("scrollbar_hovered", false)),
+        scrollbar_focused(r.state<bool>("scrollbar_focused", false)),
+        sidebar(r.state<float>("sidebar", kSidebar)),
+        section(r.state<std::string>("section", "view")),
+        outlines(r.state<bool>("outlines", true)),
+        shadows(r.state<bool>("shadows", true)),
+        mmd_self_shadow(r.state<bool>("mmd_self_shadow", true)),
+        mmd_morph_tints(r.state<bool>("mmd_morph_tints", false)),
+        shadow_resolution(r.state<std::string>("shadow_resolution", "r2048")),
+        shadow_resolution_open(r.state<bool>("shadow_resolution_open", false)),
+        depth_bias(r.state<float>("depth_bias", Toon::ShadowSettings{}.depth_bias)),
+        normal_bias(r.state<float>("normal_bias", Toon::ShadowSettings{}.normal_bias)),
+        filter_radius(r.state<float>("filter_radius", Toon::ShadowSettings{}.filter_radius)),
+        scene_lights(r.state<bool>("scene_lights", true)),
+        direct_strength(r.state<float>("direct_strength", 1.0F)),
+        ambient_strength(r.state<float>("ambient_strength", 1.0F)),
+        material_view(r.state<std::string>("material_view", "surface")),
+        material_view_open(r.state<bool>("material_view_open", false)) {}
+
+  kumihimo::Signal<std::string> scene, device, mode, path, summary;
+  kumihimo::Signal<std::vector<ui::ViewRecord>> frame_rows, shadow_rows, draw_rows, upload_rows,
+      session_rows;
+  kumihimo::Signal<std::vector<ui::PlotSeries>> frame_series;
+  kumihimo::Signal<float> min_inspector, min_scene, handle;
+  kumihimo::Signal<bool> scrollbar_hovered, scrollbar_focused;
+  kumihimo::Signal<float> sidebar;
+  kumihimo::Signal<std::string> section;
+  kumihimo::Signal<bool> outlines, shadows, mmd_self_shadow, mmd_morph_tints;
+  kumihimo::Signal<std::string> shadow_resolution;
+  kumihimo::Signal<bool> shadow_resolution_open;
+  kumihimo::Signal<float> depth_bias, normal_bias, filter_radius;
+  kumihimo::Signal<bool> scene_lights;
+  kumihimo::Signal<float> direct_strength, ambient_strength;
+  kumihimo::Signal<std::string> material_view;
+  kumihimo::Signal<bool> material_view_open;
+};
+
+Panel::Panel(std::vector<std::byte> font, std::filesystem::path views)
+    : text_(std::move(font)) {
   using S = kumihimo::StyleSelector;
   const auto rule = [&](S selector, auto declare) {
     kumihimo::StyleDeclarations values;
     declare(values);
     sheet_.rules.push_back({std::move(selector), values});
   };
+  const kumihimo::FontId label = text_.label_font();
+  rule(S::of_id("workspace"), [](auto& s) {
+    s.overflow = kumihimo::Overflow::clip;
+    s.text.font = kPlaceholderFont;
+    s.text.size = 13.0F;
+    s.color = Rgb(225, 230, 240);
+  });
+  rule(S::of_id("inspector-pane"), [](auto& s) { s.background = Rgb(24, 28, 38); });
   rule(S::of_class("inspector"), [](auto& s) {
     s.padding = kumihimo::Edges{12, 12, 12, 12};
     s.gap = 10.0F;
-    s.background = Rgb(24, 28, 38);
+  });
+  rule(S::of_class("section"), [](auto& s) {
+    s.gap = 8.0F;
+    s.padding = kumihimo::Edges{8, 0, 0, 0};
   });
   rule(S::of_id("workspace-handle"), [](auto& s) {
     s.border = kumihimo::Edges{1, 1, 1, 1};
@@ -142,8 +177,17 @@ Panel::Panel()
     s.text.size = 18.0F;
     s.color = Rgb(255, 255, 255);
   });
-  rule(S::of_class("heading"), [](auto& s) { s.color = Rgb(160, 190, 240); });
+  rule(S::of_class("heading"), [](auto& s) {
+    s.color = Rgb(160, 190, 240);
+    s.padding = kumihimo::Edges{6, 0, 0, 0};
+  });
   rule(S::of_class("muted"), [](auto& s) { s.color = Rgb(155, 168, 190); });
+  // Measurements and their names in the label face.
+  rule(S::of_class("attribute"), [label](auto& s) {
+    s.text.font = label;
+    s.color = Rgb(155, 168, 190);
+  });
+  rule(S::of_class("value"), [label](auto& s) { s.text.font = label; });
   rule(S::of_class("button"), [](auto& s) {
     s.padding = kumihimo::Edges{6, 10, 6, 10};
     s.border = kumihimo::Edges{1, 1, 1, 1};
@@ -152,262 +196,260 @@ Panel::Panel()
     s.background = Rgb(47, 74, 128);
     s.align = kumihimo::Align::center;
   });
-  rule(S::of_class("button", {.hover = true}), [](auto& s) {
-    s.background = Rgb(62, 94, 155);
-  });
-  rule(S::of_class("button", {.active = true}), [](auto& s) {
-    s.background = Rgb(32, 54, 100);
-  });
-  rule(S::of_class("button", {.focus = true}), [](auto& s) {
-    s.border_color = Rgb(225, 235, 255);
-  });
+  rule(S::of_class("button", {.hover = true}), [](auto& s) { s.background = Rgb(62, 94, 155); });
+  rule(S::of_class("button", {.active = true}), [](auto& s) { s.background = Rgb(32, 54, 100); });
+  rule(S::of_class("button", {.focus = true}), [](auto& s) { s.border_color = Rgb(225, 235, 255); });
   rule(S::of_id("workspace-handle", {.focus = true}), [](auto& s) {
     s.border_color = Rgb(225, 235, 255);
   });
+  rule(S::of_id("viewport"), [](auto& s) { s.overflow = kumihimo::Overflow::clip; });
+  // The camera toolbar floats over the scene's top left corner.
+  rule(S::of_id("toolbar"), [](auto& s) {
+    s.position = kumihimo::Position::absolute;
+    s.left = std::optional<float>(8.0F);
+    s.top = std::optional<float>(8.0F);
+    s.padding = kumihimo::Edges{4, 4, 4, 4};
+    s.gap = 4.0F;
+    s.background = Rgb(24, 28, 38, 0.9F);
+    s.corner_radius = 6.0F;
+  });
+
+  runtime_ = std::make_unique<ui::Runtime>(ui::RuntimeOptions{
+      .viewport = {640, 360}, .text = &text_, .sheet = &sheet_});
+  names_ = std::make_unique<Names>(*runtime_);
+  const auto command = [&](const char* id, const char* label, std::function<void(ui::Change&)> run) {
+    (void)Require(runtime_->command(ui::Command(id, label).run(std::move(run))),
+        "workspace command rejected");
+  };
+  const auto request = [this](PanelAction action) {
+    return [this, action](ui::Change&) { requested_.push_back(action); };
+  };
+  command("toon.switch_path", "Switch path", request(PanelAction::SwitchPath));
+  command("toon.reset_camera", "Reset camera", request(PanelAction::ResetCamera));
+  command("toon.zoom_in", "Zoom in", request(PanelAction::ZoomIn));
+  command("toon.zoom_out", "Zoom out", request(PanelAction::ZoomOut));
+  command("toon.reset_shadows", "Reset shadow settings", [this](ui::Change& change) {
+    const Toon::ShadowSettings defaults;
+    change.set(names_->shadow_resolution, std::string("r2048"));
+    change.set(names_->depth_bias, defaults.depth_bias);
+    change.set(names_->normal_bias, defaults.normal_bias);
+    change.set(names_->filter_radius, defaults.filter_radius);
+  });
+  command("toon.reset_lighting", "Reset lighting and material", [this](ui::Change& change) {
+    const Toon::LightingDebug defaults;
+    change.set(names_->scene_lights, defaults.scene_lights);
+    change.set(names_->direct_strength, defaults.direct_scale);
+    change.set(names_->ambient_strength, defaults.ambient_scale);
+    change.set(names_->material_view, std::string("surface"));
+  });
+  // The runtime requests the Inspector's offset itself before this runs.
+  command("toon.scroll", "Scroll inspector", [](ui::Change&) {});
+
+  const auto sources = Sources(std::move(views));
+  const auto workspace = sources("workspace.kumihimo");
+  if (!workspace) throw std::runtime_error("workspace.kumihimo not found");
+  const auto view = Require(ui::Runtime::load_view(*workspace, "workspace.kumihimo", sources),
+      "workspace view rejected");
+  Take(runtime_->mount(view), "workspace mount rejected");
 }
 
-kumihimo::HitTestInput Panel::hit() const {
-  return {tree_.get(), styles_, &layout_};
+Panel::~Panel() = default;
+
+void Panel::Take(kumihimo::Result<ui::RuntimeUpdate> update, const char* operation) {
+  (void)Require(std::move(update), operation);
+}
+
+bool Panel::real_font() const {
+  return text_.label_font() == kLabelFont;
 }
 
 void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
   state_ = state;
-  // Pointer capture follows compatible replacements by author ID, so a held
-  // button keeps its press while telemetry changes. A new viewport is the
-  // host's own reason to cancel it.
-  if (pointer_down_ && viewport != size_) {
-    pointer_.reset();
-    pointer_down_ = false;
-  }
-  // Before the first measurement the scrollbar observes the intended viewport
-  // with nothing to scroll; the second pass below replaces those metrics.
-  InspectorScrollbar scrollbar{inspector_box_, ThumbHovered(), ThumbFocused()};
-  if (scrollbar.box.viewport.height == 0)
-    scrollbar.box = {{0, viewport.height}, {{0, viewport.height}, {}}};
-  struct Candidate {
-    ui::Presentation authored;
-    std::unique_ptr<kumihimo::UiTree> tree;
-    std::vector<kumihimo::ResolvedStyle> styles;
-    kumihimo::LayoutResult layout;
-    ui::ScrollBox inspector;
-  };
-  const auto stage = [&](const InspectorScrollbar& observed) {
-    Candidate candidate;
-    candidate.authored = Take(session_.lower(Workspace(state, sidebar_size_, viewport, observed), actions_),
-        "workspace composition rejected");
-    candidate.tree = Take(kumihimo::UiTree::create(candidate.authored.document, actions_),
-        "workspace tree rejected");
-    candidate.styles = Take(kumihimo::resolve_styles(
-                                {candidate.tree.get(), &sheet_, {}, candidate.authored.styles}),
-        "workspace styles rejected");
-    std::vector<kumihimo::Point> offsets(candidate.tree->size());
-    const auto inspector = *candidate.tree->find("inspector");
-    offsets[inspector.index] = scroll_;
-    candidate.layout = Take(kumihimo::compute_layout({candidate.tree.get(), candidate.styles, viewport,
-                                text_.get(), offsets}),
-        "workspace layout rejected");
-    for (const auto& box : candidate.layout.boxes) {
-      if (box.node == inspector && box.scroll)
-        candidate.inspector = {box.padding_box().size, *box.scroll};
+  intervals_.push_back(state.frame_ms);
+  while (intervals_.size() > kIntervals) intervals_.pop_front();
+  std::vector<double> sorted(intervals_.begin(), intervals_.end());
+  std::sort(sorted.begin(), sorted.end());
+  const double mean = sorted.empty() ? 0.0
+      : std::accumulate(sorted.begin(), sorted.end(), 0.0) / static_cast<double>(sorted.size());
+  const double p99 = sorted.empty() ? 0.0
+      : sorted[std::min(sorted.size() - 1, static_cast<std::size_t>(0.99 * static_cast<double>(sorted.size())))];
+
+  const float handle = std::min(8.0F, viewport.width * 0.05F);
+  const float available = std::max(0.0F, viewport.width - handle);
+  Take(runtime_->update([&](ui::Change& change) {
+    const auto& n = *names_;
+    change.set(n.scene, state.scene);
+    change.set(n.device, state.device);
+    change.set(n.mode, Format("%u x %u  %ux MSAA", state.width, state.height, state.samples));
+    change.set(n.path, std::string(state.handoff ? "GPU handoff" : "CPU readback"));
+    // The native overlay's frame line, always in view.
+    change.set(n.summary, Format("Frame %llu  %.2f ms  %.0f fps",
+        static_cast<unsigned long long>(state.frame), mean, mean > 0 ? 1000.0 / mean : 0.0));
+    change.set(n.frame_rows, std::vector<ui::ViewRecord>{
+        Stat("frame", "Frame", std::to_string(state.frame)),
+        Stat("interval", "Host frame", Format("%.2f ms  %.0f fps", mean, mean > 0 ? 1000.0 / mean : 0.0)),
+        Stat("p99", "Host p99", Format("%.2f ms", p99)),
+        Stat("render", "Render call", Format("%.2f ms", state.render_ms)),
+        Stat("gpu", "GPU", state.gpu_timing ? Format("%.2f ms", state.gpu_ms) : std::string("no timestamps")),
+        Stat("readback", "Readback", Format("%llu bytes", static_cast<unsigned long long>(state.readback_bytes))),
+        Stat("ring", "Ring generation", std::to_string(state.generation))});
+    change.set(n.shadow_rows, std::vector<ui::ViewRecord>{
+        Stat("views", "Views", Format("%u, %u lights without one", state.shadow_views, state.shadow_unviewed)),
+        Stat("texels", "Texels", Format("%u x %u, %u layers", state.shadow_resolution,
+                                     state.shadow_resolution, state.shadow_layers)),
+        Stat("memory", "Memory", Format("%.1f MiB", static_cast<double>(state.shadow_memory_bytes) / 1048576.0))});
+    change.set(n.draw_rows, std::vector<ui::ViewRecord>{
+        Stat("meshes", "Meshes", std::to_string(state.meshes)),
+        Stat("lights", "Scene lights", std::to_string(state.lights)),
+        Stat("outlines", "Hull draws", std::to_string(state.outline_draws)),
+        Stat("casters", "Shadow casters", std::to_string(state.shadow_caster_draws))});
+    change.set(n.upload_rows, std::vector<ui::ViewRecord>{
+        Count("topology", "topology", state.topology), Count("points", "points", state.points),
+        Count("materials", "materials", state.materials), Count("textures", "textures", state.textures),
+        Count("skins", "skins", state.skins), Count("poses", "poses", state.poses),
+        Count("morphs", "morph targets", state.morphs),
+        Count("morph-weights", "morph weights", state.morph_weights)});
+    change.set(n.session_rows, std::vector<ui::ViewRecord>{
+        Stat("frames", "Frames rendered", std::to_string(state.frames_rendered)),
+        Stat("pipelines", "Pipelines", std::to_string(state.pipelines_created)),
+        Stat("slots", "Ring slots", Format("%u, %u held", state.slots, state.held)),
+        Stat("handed-off", "Handed off", std::to_string(state.frames_handed_off)),
+        Stat("release-waits", "Release waits", std::to_string(state.release_waits)),
+        Stat("validation", "Validation", Format("%s, %u message(s)", state.validation ? "on" : "off",
+                                             state.validation_messages))});
+    ui::PlotSeries interval{"interval", "Host frame", {}, {0.45F, 0.7F, 1.0F, 1.0F}};
+    for (const double value : intervals_) interval.values.emplace_back(value);
+    change.set(n.frame_series, std::vector<ui::PlotSeries>{std::move(interval)});
+    change.set(n.handle, handle);
+    change.set(n.min_inspector, std::min(176.0F, available * 0.55F));
+    change.set(n.min_scene, std::min(96.0F, available * 0.45F));
+  }), "workspace update rejected");
+  if (viewport != size_) {
+    // Pressed buttons carry over replacements by author ID; a new viewport is
+    // this host's reason to cancel them.
+    if (runtime_->pressed({1}) && !runtime_->captured()) {
+      Take(runtime_->dispatch({time_, kumihimo::PointerCancel{{1}}},
+               kumihimo::CommandSource::pointer),
+          "workspace press cancel rejected");
     }
-    return candidate;
-  };
-  auto candidate = stage(scrollbar);
-  if (candidate.inspector != scrollbar.box) {
-    scrollbar.box = candidate.inspector;
-    candidate = stage(scrollbar);
-    if (candidate.inspector != scrollbar.box)
-      throw std::runtime_error("workspace scrollbar did not settle");
+    Take(runtime_->resize(viewport), "workspace resize rejected");
+    size_ = viewport;
   }
-  session_.publish();
-  tree_ = std::move(candidate.tree);
-  overrides_ = std::move(candidate.authored.styles);
-  styles_ = std::move(candidate.styles);
-  layout_ = std::move(candidate.layout);
-  inspector_box_ = candidate.inspector;
-  scroll_ = inspector_box_.geometry.offset;
-  size_ = viewport;
-  const auto split = Take(splitter_.refresh(hit()), "workspace splitter refresh failed");
-  if (!split.size)
-    throw std::runtime_error("workspace splitter has no size");
-  const bool clamped = sidebar_size_ != *split.size;
-  sidebar_size_ = *split.size;
-  if (const auto scrolled = Take(scrollbar_.refresh(hit()), "workspace scrollbar refresh failed").update)
-    scroll_.y = scrolled->offset.y;
-  interaction_ = {};
-  interaction_.focused = Take(focus_.refresh(hit()), "workspace focus refresh failed").focused;
-  auto pointers = Take(pointer_.refresh(hit()), "workspace pointer refresh failed");
-  if (pointer_position_) {
-    pointers = Take(pointer_.dispatch(hit(), {pointer_time_, *pointer_position_}),
-        "workspace pointer retarget failed");
-  }
-  pointer_down_ = false;
-  for (const auto& pointer : pointers.pointers) {
-    if (pointer.hovered)
-      interaction_.hovered.push_back(*pointer.hovered);
-    if (pointer.active)
-      interaction_.active.push_back(*pointer.active);
-    pointer_down_ = pointer_down_ || pointer.primary_down;
-  }
-  Paint();
-  if (clamped)
-    Update(state_, size_);
+  Settle();
 }
 
-void Panel::Paint() {
-  styles_ = Take(kumihimo::resolve_styles(
-                     {tree_.get(), &sheet_, interaction_, overrides_}),
-      "workspace interaction styles rejected");
-  paint_ = Take(kumihimo::build_paint_list({tree_.get(), styles_, &layout_, text_.get()}),
-      "workspace interaction paint rejected");
-}
-
-void Panel::RevealFocus() {
-  if (!interaction_.focused)
-    return;
-  for (const auto& update : Take(kumihimo::scroll_into_view(hit(), *interaction_.focused),
-           "workspace focus reveal failed")) {
-    if (update.container == *tree_->find("inspector"))
-      scroll_ = update.offset;
+void Panel::Settle() {
+  const auto split = runtime_->split("workspace");
+  bool hovered = false;
+  if (pointer_) {
+    const auto presentation = runtime_->presentation();
+    const auto hit = kumihimo::hit_test(presentation.hit(), *pointer_);
+    hovered = hit && hit.value->target &&
+              hit.value->target == presentation.tree.find("inspector-scrollbar-thumb");
   }
-}
-
-bool Panel::ThumbHovered() const {
-  if (!tree_)
-    return false;
-  const auto thumb = tree_->find("inspector-scrollbar-thumb");
-  return thumb && std::find(interaction_.hovered.begin(), interaction_.hovered.end(), *thumb) !=
-                      interaction_.hovered.end();
-}
-
-bool Panel::ThumbFocused() const {
-  return tree_ && interaction_.focused &&
-         interaction_.focused == tree_->find("inspector-scrollbar-thumb");
+  const bool focused = runtime_->focused() == "inspector-scrollbar-thumb";
+  const auto& n = *names_;
+  if ((split && *split != n.sidebar.read()) || hovered != n.scrollbar_hovered.read() ||
+      focused != n.scrollbar_focused.read()) {
+    Take(runtime_->update([&](ui::Change& change) {
+      if (split) change.set(n.sidebar, *split);
+      change.set(n.scrollbar_hovered, hovered);
+      change.set(n.scrollbar_focused, focused);
+    }), "workspace settle rejected");
+  }
 }
 
 std::vector<PanelAction> Panel::Dispatch(const kumihimo::InputEvent& event) {
-  if (!tree_)
-    return {};
   const auto errors = kumihimo::validate(event);
-  if (!errors.empty()) {
-    (void)Take(kumihimo::Result<bool>{std::nullopt, errors}, "workspace input rejected");
-  }
+  if (!errors.empty()) (void)Require(kumihimo::Result<bool>{std::nullopt, errors}, "workspace input rejected");
+  auto source = kumihimo::CommandSource::keyboard;
   std::visit([&](const auto& data) {
     using T = std::decay_t<decltype(data)>;
     if constexpr (std::is_same_v<T, kumihimo::PointerMove> ||
                   std::is_same_v<T, kumihimo::PointerDown> || std::is_same_v<T, kumihimo::PointerUp>) {
-      pointer_position_ = kumihimo::PointerMove{data.pointer, data.position, data.modifiers};
-      pointer_time_ = event.timestamp;
+      pointer_ = data.position;
+      source = kumihimo::CommandSource::pointer;
     } else if constexpr (std::is_same_v<T, kumihimo::PointerCancel>) {
-      pointer_position_.reset();
-      pointer_time_ = event.timestamp;
+      pointer_.reset();
+      source = kumihimo::CommandSource::pointer;
+    } else if constexpr (std::is_same_v<T, kumihimo::Scroll>) {
+      source = kumihimo::CommandSource::pointer;
     }
   },
       event.data);
-  std::vector<PanelAction> actions;
-  const auto focused = Take(focus_.refresh(hit()), "workspace focus refresh failed").focused;
-  const auto split = Take(splitter_.dispatch(hit(), event, focused),
-      "workspace splitter input failed");
-  if (split.handled) {
-    if (split.focus) {
-      interaction_.focused = Take(focus_.focus(hit(), *split.focus),
-          "workspace splitter focus failed")
-                                 .focused;
-    }
-    if (split.size)
-      sidebar_size_ = *split.size;
-    Update(state_, size_);
-    return actions;
-  }
-  // The thumb's drag and keys move the one host offset that wheel input and
-  // focus reveal also move; its command is this panel's own, not the host's.
-  const auto scrolled = Take(scrollbar_.dispatch(hit(), event, focused),
-      "workspace scrollbar input failed");
-  if (scrolled.handled) {
-    if (scrolled.focus) {
-      interaction_.focused = Take(focus_.focus(hit(), *scrolled.focus),
-          "workspace scrollbar focus failed")
-                                 .focused;
-    }
-    if (scrolled.update)
-      scroll_.y = scrolled.update->offset.y;
-    Update(state_, size_);
-    return actions;
-  }
-  if (const auto* scroll = std::get_if<kumihimo::Scroll>(&event.data)) {
-    for (const auto& update : Take(kumihimo::route_scroll(hit(), *scroll),
-             "workspace scroll failed")
-             .updates) {
-      if (update.container == *tree_->find("inspector"))
-        scroll_ = update.offset;
-    }
-    Update(state_, size_);
-    return actions;
-  }
-  std::vector<kumihimo::ActionRequest> requests;
-  const bool pointer_event = std::holds_alternative<kumihimo::PointerDown>(event.data) ||
-                             std::holds_alternative<kumihimo::PointerMove>(event.data) ||
-                             std::holds_alternative<kumihimo::PointerUp>(event.data) ||
-                             std::holds_alternative<kumihimo::PointerCancel>(event.data);
-  if (pointer_event) {
-    const auto result = Take(pointer_.dispatch(hit(), event), "workspace pointer input failed");
-    requests = result.actions;
-    interaction_.hovered.clear();
-    interaction_.active.clear();
-    pointer_down_ = false;
-    for (const auto& pointer : result.pointers) {
-      if (pointer.hovered)
-        interaction_.hovered.push_back(*pointer.hovered);
-      if (pointer.active)
-        interaction_.active.push_back(*pointer.active);
-      pointer_down_ = pointer_down_ || pointer.primary_down;
-      if (pointer.pressed && std::holds_alternative<kumihimo::PointerDown>(event.data)) {
-        interaction_.focused = Take(focus_.focus(hit(), *pointer.pressed),
-            "workspace pointer focus failed")
-                                   .focused;
-      }
-    }
-  } else {
-    const auto result = Take(focus_.dispatch(hit(), event), "workspace focus input failed");
-    interaction_.focused = result.focused;
-    requests = result.actions;
-    RevealFocus();
-  }
-  for (const auto& request : requests) {
-    if (request.action == "switch-path")
-      actions.push_back(PanelAction::SwitchPath);
-    else if (request.action == "reset-camera")
-      actions.push_back(PanelAction::ResetCamera);
-    else if (request.action == "zoom-in")
-      actions.push_back(PanelAction::ZoomIn);
-    else if (request.action == "zoom-out")
-      actions.push_back(PanelAction::ZoomOut);
-    else
-      throw std::runtime_error("unexpected workspace action: " + request.action);
-  }
-  Update(state_, size_);
-  return actions;
+  requested_.clear();
+  time_ = event.timestamp;
+  Take(runtime_->dispatch(event, source), "workspace input failed");
+  Settle();
+  return std::exchange(requested_, {});
+}
+
+RenderSettings Panel::settings() const {
+  const auto& n = *names_;
+  RenderSettings settings;
+  settings.outlines = n.outlines.read();
+  settings.shadows = n.shadows.read();
+  settings.mmd_self_shadow = n.mmd_self_shadow.read();
+  settings.mmd_morph_tints = n.mmd_morph_tints.read();
+  settings.shadow_settings.resolution = Resolution(n.shadow_resolution.read());
+  settings.shadow_settings.depth_bias = n.depth_bias.read();
+  settings.shadow_settings.normal_bias = n.normal_bias.read();
+  settings.shadow_settings.filter_radius = n.filter_radius.read();
+  settings.lighting.scene_lights = n.scene_lights.read();
+  settings.lighting.direct_scale = n.direct_strength.read();
+  settings.lighting.ambient_scale = n.ambient_strength.read();
+  settings.lighting.material = MaterialView(n.material_view.read());
+  return settings;
+}
+
+const kumihimo::UiDrawList& Panel::paint() const {
+  return runtime_->frame();
+}
+
+kumihimo::GlyphAtlasFrame Panel::Prepare(float scale, kumihimo::ImageHandle first) {
+  return Require(text_.Prepare(paint(), scale, first), "workspace glyph atlas rejected");
 }
 
 kumihimo::Rect Panel::bounds(const char* id) const {
-  if (tree_) {
-    const auto node = tree_->find(id);
-    for (const auto& box : layout_.boxes) {
-      if (node && box.node == *node)
-        return box.border_box;
+  const auto presentation = runtime_->presentation();
+  if (const auto node = presentation.tree.find(id)) {
+    for (const auto& box : presentation.layout.boxes) {
+      if (box.node == *node) return box.border_box;
     }
   }
   throw std::runtime_error(std::string("missing workspace geometry: ") + id);
 }
 
 bool Panel::IsScenePoint(kumihimo::Point position) const {
-  if (!tree_) return false;
-  const auto target = Take(kumihimo::hit_test(hit(), position), "workspace hit test failed").target;
-  return target && (target == tree_->find("scene") || target == tree_->find("viewport"));
+  const auto presentation = runtime_->presentation();
+  const auto target = Require(kumihimo::hit_test(presentation.hit(), position), "workspace hit test failed").target;
+  return target && (target == presentation.tree.find("scene") || target == presentation.tree.find("viewport"));
+}
+
+std::optional<std::string> Panel::focused() const {
+  return runtime_->focused();
+}
+
+bool Panel::resizing() const {
+  return runtime_->captured() == "workspace";
+}
+
+bool Panel::scrolling() const {
+  const auto captured = runtime_->captured();
+  return captured && captured->starts_with("inspector-scrollbar");
 }
 
 bool Panel::HitsSplitter(kumihimo::Point position) const {
-  return tree_ && Contains(bounds("workspace-handle"), position);
+  return Contains(bounds("workspace-handle"), position);
+}
+
+float Panel::sidebar_size() const {
+  return runtime_->split("workspace").value_or(names_->sidebar.read());
+}
+
+float Panel::inspector_scroll() const {
+  const auto box = runtime_->scroll("inspector");
+  return box ? box->geometry.offset.y : 0.0F;
 }
 
 } // namespace toon_kumihimo

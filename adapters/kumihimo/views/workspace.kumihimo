@@ -1,0 +1,179 @@
+// The Kumihimo host's workspace: an Inspector beside the scene pane, as the
+// native viewport's Telemetry window presents its measurements and controls.
+// The panel (src/panel.cpp) supplies every name below; its style sheet styles
+// the classes and IDs, and places the toolbar over the scene.
+
+import "sections.kumihimo"
+
+view Workspace {
+    input scene: string
+    input device: string
+    input mode: string
+    input path: string
+    input summary: string
+    input frame_rows: list<record>
+    input shadow_rows: list<record>
+    input draw_rows: list<record>
+    input upload_rows: list<record>
+    input session_rows: list<record>
+    input frame_series: data
+    input min_inspector: float
+    input min_scene: float
+    input handle: float
+    input scrollbar_hovered: bool
+    input scrollbar_focused: bool
+    binding sidebar: float
+    binding section: string
+    binding outlines: bool
+    binding shadows: bool
+    binding mmd_self_shadow: bool
+    binding mmd_morph_tints: bool
+    binding shadow_resolution: string
+    binding shadow_resolution_open: bool
+    binding depth_bias: float
+    binding normal_bias: float
+    binding filter_radius: float
+    binding scene_lights: bool
+    binding direct_strength: float
+    binding ambient_strength: float
+    binding material_view: string
+    binding material_view_open: bool
+    command toon.switch_path
+    command toon.reset_camera
+    command toon.zoom_in
+    command toon.zoom_out
+    command toon.reset_shadows
+    command toon.reset_lighting
+    command toon.scroll
+    HorizontalSplitPane {
+        id: "workspace"
+        label: "Resize inspector"
+        size: bind(sidebar)
+        min_first: min_inspector
+        min_second: min_scene
+        handle_size: handle
+        Row {
+            id: "inspector-pane"
+            ScrollView {
+                id: "inspector"
+                classes: "inspector"
+                width: 0
+                height: 100%
+                grow: 1
+                Text { classes: "title"  text: "HYDRA TOON" }
+                Text { classes: "muted"  text: "Lookdev viewport" }
+                Text { id: "scene-name"  classes: "value"  text: scene }
+                Text { classes: "attribute"  text: device }
+                Text { classes: "value"  text: mode }
+                Text { id: "summary"  classes: "value"  text: summary }
+                Row {
+                    gap: 8
+                    Button { id: "switch"  classes: "button"  label: "Switch path"  on activate: toon.switch_path }
+                    Text { id: "path"  text: path }
+                }
+                Tabs {
+                    id: "sections"
+                    label: "Inspector sections"
+                    selected: bind(section)
+                    Tab {
+                        key: "view"
+                        label: "View"
+                        Column {
+                            classes: "section"
+                            Checkbox { id: "outlines"  classes: "value"  label: "Outlines"  checked: bind(outlines) }
+                            Checkbox { id: "shadows"  classes: "value"  label: "Shadows"  checked: bind(shadows) }
+                            Checkbox { id: "mmd-self-shadow"  classes: "value"  label: "MMD self-shadow"  checked: bind(mmd_self_shadow) }
+                            Checkbox { id: "mmd-morph-tints"  classes: "value"  label: "MMD morph tints"  checked: bind(mmd_morph_tints) }
+                            Heading { title: "Shadow views" }
+                            for row in shadow_rows {
+                                Stat { key: row.key  name: row.name  value: row.value }
+                            }
+                            Dropdown {
+                                id: "shadow-resolution"
+                                classes: "value"
+                                label: "Resolution"
+                                selected: bind(shadow_resolution)
+                                open: bind(shadow_resolution_open)
+                                Option { key: "r512"  label: "512" }
+                                Option { key: "r1024"  label: "1024" }
+                                Option { key: "r2048"  label: "2048" }
+                                Option { key: "r4096"  label: "4096" }
+                            }
+                            Slider { id: "depth-bias"  classes: "value"  label: "Depth bias (texels)"  value: bind(depth_bias)  min: 0  max: 8  step: 0.25 }
+                            Slider { id: "normal-bias"  classes: "value"  label: "Normal bias (texels)"  value: bind(normal_bias)  min: 0  max: 8  step: 0.25 }
+                            Slider { id: "filter-radius"  classes: "value"  label: "Filter radius (texels)"  value: bind(filter_radius)  min: 0  max: 4  step: 0.25 }
+                            Button { id: "reset-shadows"  classes: "button"  label: "Reset shadow settings"  on activate: toon.reset_shadows }
+                        }
+                    }
+                    Tab {
+                        key: "lighting"
+                        label: "Lighting"
+                        Column {
+                            classes: "section"
+                            Checkbox { id: "scene-lights"  classes: "value"  label: "Use scene lights"  checked: bind(scene_lights) }
+                            Slider { id: "direct-strength"  classes: "value"  label: "Direct strength"  value: bind(direct_strength)  min: 0  max: 4  step: 0.25 }
+                            Slider { id: "ambient-strength"  classes: "value"  label: "Ambient strength"  value: bind(ambient_strength)  min: 0  max: 4  step: 0.25 }
+                            Dropdown {
+                                id: "material-view"
+                                classes: "value"
+                                label: "Material view"
+                                selected: bind(material_view)
+                                open: bind(material_view_open)
+                                Option { key: "surface"  label: "Surface" }
+                                Option { key: "base_color"  label: "Base colour" }
+                                Option { key: "normal"  label: "Normals" }
+                                Option { key: "direct"  label: "Direct light" }
+                                Option { key: "ambient"  label: "Ambient" }
+                                Option { key: "shadow"  label: "Shadow" }
+                            }
+                            Button { id: "reset-lighting"  classes: "button"  label: "Reset lighting and material"  on activate: toon.reset_lighting }
+                        }
+                    }
+                    Tab {
+                        key: "statistics"
+                        label: "Statistics"
+                        Column {
+                            classes: "section"
+                            LinePlot { id: "frame-plot"  classes: "value"  label: "Frame interval"  series: frame_series  unit: "ms"  area_width: 200  area_height: 48 }
+                            for row in frame_rows {
+                                Stat { key: row.key  name: row.name  value: row.value }
+                            }
+                            Heading { title: "Draws" }
+                            for row in draw_rows {
+                                Stat { key: row.key  name: row.name  value: row.value }
+                            }
+                            Heading { title: "Uploads" }
+                            Count { name: "kind"  last: "last frame"  session: "session" }
+                            for row in upload_rows {
+                                Count { key: row.key  name: row.name  last: row.last  session: row.session }
+                            }
+                            Heading { title: "Session" }
+                            for row in session_rows {
+                                Stat { key: row.key  name: row.name  value: row.value }
+                            }
+                        }
+                    }
+                }
+                Text { id: "help"  classes: "muted"  text: "Right drag: orbit\nMiddle drag: pan\nWheel: zoom\nF: reset view\nSpace: switch path" }
+            }
+            VerticalScrollbar {
+                id: "inspector-scrollbar"
+                label: "Inspector scroll"
+                target: "inspector"
+                on activate: toon.scroll
+                hovered: scrollbar_hovered
+                focused: scrollbar_focused
+            }
+        }
+        Column {
+            id: "viewport"
+            Column { id: "scene"  grow: 1 }
+            Row {
+                id: "toolbar"
+                Button { id: "reset"  classes: "button"  label: "Reset"  on activate: toon.reset_camera }
+                Button { id: "zoom-in"  classes: "button"  label: "+"  on activate: toon.zoom_in }
+                Button { id: "zoom-out"  classes: "button"  label: "-"  on activate: toon.zoom_out }
+            }
+        }
+    }
+}

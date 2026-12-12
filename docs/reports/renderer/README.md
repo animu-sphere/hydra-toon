@@ -6,6 +6,7 @@ finding gets a new report and a one-line forward note on the old one.
 
 | Report | Subject |
 | --- | --- |
+| [125](125-2026-12-12-kumihimo-views-fonts.md) | Kumihimo host UI in `.kumihimo` views on `authoring::Runtime`, following the native viewport's Telemetry window: View/Lighting/Statistics tabs driving the frame's settings, Noto Sans labels beside placeholder titles through the glyph atlas; 42/42 CTests, fonts-off build, 1x/4x native comparisons; Kumihimo #378–#387 filed |
 | [124](124-2026-12-12-kumihimo-v070.md) | Kumihimo v0.7.0 (Tessera renamed): `kumihimo-usd` host, target and option renames; compatible pointer capture keeps telemetry live during presses; Inspector `VerticalScrollbar`; 42/42 CTests, 1x/4x native comparisons with a native thumb drag |
 | [123](123-2026-11-08-avatar-state-provenance-export.md) | Versioned capabilities and complete source/actor/evaluator/clock export; shared sample channel identities, independent oracle and retained runtime capture |
 | [122](122-2026-11-08-avatar-state-export.md) | Opt-in accepted-input JSON export; six-state headless Direct consumer comparison with an independent runtime-owned oracle, identity/visibility omission controls and retained native-runtime capture |

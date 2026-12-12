@@ -82,6 +82,11 @@ struct Arguments {
   std::string measure;  // Output JSON of a scripted measurement run.
   std::uint32_t frames = 240;
   std::uint32_t warmup = 60;
+  // The label face; empty picks the one beside the executable. "none" draws
+  // every label with placeholder glyphs.
+  std::string font;
+  // A folder of .kumihimo views to compose instead of the embedded ones.
+  std::string views;
 };
 
 Arguments Parse(int argc, char** argv) {
@@ -104,18 +109,41 @@ Arguments Parse(int argc, char** argv) {
     else if (argument == "--measure") arguments.measure = value();
     else if (argument == "--frames") arguments.frames = number();
     else if (argument == "--warmup") arguments.warmup = number();
+    else if (argument == "--font") arguments.font = value();
+    else if (argument == "--views") arguments.views = value();
     else Require(false, "unknown argument " + argument);
   }
   Require(!arguments.shaders.empty() && !arguments.kumihimo_shaders.empty() &&
               !arguments.stage.empty(),
       "usage: toon-kumihimo-host --shaders DIR --kumihimo-shaders DIR --stage FILE "
-      "[--samples N] [--width W] [--height H] [--readback] [--smoke DIR | "
+      "[--samples N] [--width W] [--height H] [--readback] [--font FILE|none] "
+      "[--views DIR] [--smoke DIR | "
       "--measure FILE [--frames N] [--warmup N]]");
   Require(arguments.smoke.empty() || arguments.measure.empty(),
       "--smoke and --measure are separate runs");
   Require(arguments.width > 0 && arguments.height > 0 && arguments.frames > 0,
       "the extent and --frames must be non-zero");
   return arguments;
+}
+
+// The label face's bytes: --font, else Noto Sans beside the executable;
+// none when it is absent or "none" is asked for.
+std::vector<std::byte> ReadFont(const std::string& requested) {
+  if (requested == "none") return {};
+  std::filesystem::path path = requested;
+  if (path.empty()) {
+    wchar_t module[MAX_PATH];
+    const DWORD length = GetModuleFileNameW(nullptr, module, MAX_PATH);
+    path = std::filesystem::path(std::wstring(module, length)).parent_path() /
+           "kumihimo-fonts" / "NotoSans-Regular.ttf";
+    if (!std::filesystem::exists(path)) return {};
+  }
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  Require(file.good(), "cannot open " + path.string());
+  std::vector<std::byte> bytes(static_cast<std::size_t>(file.tellg()));
+  file.seekg(0);
+  file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  return bytes;
 }
 
 std::vector<std::uint32_t> ReadSpirv(const std::filesystem::path& path) {
@@ -198,6 +226,22 @@ struct Upload {
   bool initialized = false;
 };
 
+// A page of the frame's glyph atlas: white RGB with coverage in alpha,
+// rewritten each frame once WaitFrame has retired the last one that drew it.
+struct AtlasPage {
+  VkImage image = VK_NULL_HANDLE;
+  VkImageView view = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VkBuffer staging = VK_NULL_HANDLE;
+  VkDeviceMemory staging_memory = VK_NULL_HANDLE;
+  void* mapped = nullptr;
+  std::uint32_t size = 0;
+  bool initialized = false;
+};
+
+// Atlas page handles, far from the slots' and the upload's.
+constexpr std::uint64_t kAtlasHandles = 1ULL << 32;
+
 // A captured swapchain image, read back for the smoke.
 struct Readback {
   VkBuffer buffer = VK_NULL_HANDLE;
@@ -208,7 +252,8 @@ struct Readback {
 
 class App {
 public:
-  explicit App(const Arguments& arguments) : arguments_(arguments) {
+  explicit App(const Arguments& arguments)
+      : arguments_(arguments), panel_(ReadFont(arguments.font), arguments.views) {
     handoff_ = !arguments.readback;
   }
 
@@ -233,16 +278,20 @@ public:
         (void)kumihimo_->unbind_image({handle.handle});
       }
       if (upload_.handle != 0) (void)kumihimo_->unbind_image({upload_.handle});
+      for (std::size_t page = 0; page < atlas_.size(); ++page)
+        (void)kumihimo_->unbind_image({kAtlasHandles + page});
       kumihimo_.reset();
     }
     // The handoff renderer's teardown waits for release values not yet
     // reached, so it goes before the host's timeline semaphore.
     renderer_.reset();
     DestroyUpload();
+    DestroyAtlas();
     DestroyReadback();
     DestroySwapchain();
     if (pass_) vkDestroyRenderPass(device_, pass_, nullptr);
     if (sampler_) vkDestroySampler(device_, sampler_, nullptr);
+    if (atlas_sampler_) vkDestroySampler(device_, atlas_sampler_, nullptr);
     for (const VkSemaphore semaphore : finished_) vkDestroySemaphore(device_, semaphore, nullptr);
     if (acquired_) vkDestroySemaphore(device_, acquired_, nullptr);
     if (timeline_) vkDestroySemaphore(device_, timeline_, nullptr);
@@ -524,6 +573,9 @@ private:
     sampler.addressModeU = sampler.addressModeV = sampler.addressModeW =
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     Check(vkCreateSampler(device_, &sampler, nullptr, &sampler_), "vkCreateSampler");
+    // Glyph atlas pages are sampled linearly, as Kumihimo's atlas requires.
+    sampler.magFilter = sampler.minFilter = VK_FILTER_LINEAR;
+    Check(vkCreateSampler(device_, &sampler, nullptr, &atlas_sampler_), "vkCreateSampler");
     CreateSwapchain();
   }
 
@@ -531,6 +583,7 @@ private:
     const auto stage = UsdStage::Open(arguments_.stage);
     Require(stage != nullptr, "cannot open " + arguments_.stage);
     scene_ = std::make_unique<toon_stage::Scene>(stage);
+    panel_state_.scene = std::filesystem::path(arguments_.stage).filename().string();
     const Toon::FrameSnapshot snapshot = scene_->Sync();
     camera_ = std::make_unique<Toon::viewport::OrbitCamera>(scene_->up);
     camera_->Frame(Toon::viewport::SceneBounds(snapshot));
@@ -560,7 +613,8 @@ private:
     context.fragment_spirv = kumihimo_fragment_;
     context.image_spirv = kumihimo_image_;
     context.batch_vertex_spirv = kumihimo_batch_;
-    context.max_images = 32;
+    // Ring slots, the readback upload and up to 16 glyph atlas pages.
+    context.max_images = 48;
     context.placeholder_text = true;
     kumihimo_ = std::make_unique<kumihimo::VulkanRenderer>(context);
   }
@@ -830,6 +884,96 @@ private:
     upload_.initialized = true;
   }
 
+  // --- The glyph atlas -------------------------------------------------------
+
+  void DestroyAtlas() {
+    for (auto& page : atlas_) {
+      if (page.view) vkDestroyImageView(device_, page.view, nullptr);
+      if (page.image) vkDestroyImage(device_, page.image, nullptr);
+      if (page.memory) vkFreeMemory(device_, page.memory, nullptr);
+      if (page.staging) vkDestroyBuffer(device_, page.staging, nullptr);
+      if (page.staging_memory) vkFreeMemory(device_, page.staging_memory, nullptr);
+    }
+    atlas_.clear();
+  }
+
+  // After WaitFrame: every page is free to rewrite. A page is created and
+  // bound the first time a frame needs it, at the atlas's fixed page size.
+  void RecordAtlas(const std::vector<kumihimo::GlyphAtlasPage>& pages) {
+    for (std::size_t index = 0; index < pages.size(); ++index) {
+      const auto& source = pages[index];
+      Require(source.image.value == kAtlasHandles + index, "unexpected glyph atlas page handle");
+      if (index == atlas_.size()) {
+        AtlasPage page;
+        page.size = source.size;
+        VkImageCreateInfo create{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        create.imageType = VK_IMAGE_TYPE_2D;
+        // Coverage is linear alpha, so the page is UNORM, never sRGB.
+        create.format = VK_FORMAT_R8G8B8A8_UNORM;
+        create.extent = {page.size, page.size, 1};
+        create.mipLevels = create.arrayLayers = 1;
+        create.samples = VK_SAMPLE_COUNT_1_BIT;
+        create.tiling = VK_IMAGE_TILING_OPTIMAL;
+        create.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        Check(vkCreateImage(device_, &create, nullptr, &page.image), "vkCreateImage");
+        VkMemoryRequirements requirements{};
+        vkGetImageMemoryRequirements(device_, page.image, &requirements);
+        VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocate.allocationSize = requirements.size;
+        allocate.memoryTypeIndex =
+            MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        Check(vkAllocateMemory(device_, &allocate, nullptr, &page.memory), "vkAllocateMemory");
+        Check(vkBindImageMemory(device_, page.image, page.memory, 0), "vkBindImageMemory");
+        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        view.image = page.image;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = create.format;
+        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        Check(vkCreateImageView(device_, &view, nullptr, &page.view), "vkCreateImageView");
+        CreateBuffer(static_cast<VkDeviceSize>(page.size) * page.size * 4,
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            page.staging, page.staging_memory, page.mapped);
+        atlas_.push_back(page);
+        Check(kumihimo_->bind_image({kAtlasHandles + index}, page.view, atlas_sampler_,
+                  kumihimo::ImageAlpha::straight),
+            "bind glyph atlas page");
+      }
+      AtlasPage& page = atlas_[index];
+      Require(page.size == source.size, "glyph atlas page size changed");
+      auto* destination = static_cast<std::uint8_t*>(page.mapped);
+      for (std::size_t texel = 0; texel < source.coverage.size(); ++texel) {
+        destination[texel * 4 + 0] = 255;
+        destination[texel * 4 + 1] = 255;
+        destination[texel * 4 + 2] = 255;
+        destination[texel * 4 + 3] = source.coverage[texel];
+      }
+      VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+      barrier.srcAccessMask = page.initialized ? VK_ACCESS_SHADER_READ_BIT : 0;
+      barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      barrier.oldLayout = page.initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                           : VK_IMAGE_LAYOUT_UNDEFINED;
+      barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      barrier.image = page.image;
+      barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      vkCmdPipelineBarrier(commands_, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+      VkBufferImageCopy copy{};
+      copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      copy.imageExtent = {page.size, page.size, 1};
+      vkCmdCopyBufferToImage(commands_, page.staging, page.image,
+          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+      barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+      barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      vkCmdPipelineBarrier(commands_, VK_PIPELINE_STAGE_TRANSFER_BIT,
+          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+      page.initialized = true;
+    }
+  }
+
   // --- The smoke's swapchain readback ---------------------------------------
 
   void DestroyReadback() {
@@ -952,6 +1096,15 @@ private:
     if (acquired != VK_SUBOPTIMAL_KHR) Check(acquired, "vkAcquireNextImageKHR");
 
     draws_.view = camera_->View(static_cast<float>(width) / static_cast<float>(height));
+    // The Inspector's controls, applied as the native viewport applies its
+    // overlay's: per-frame values of the draw list.
+    const auto settings = panel_.settings();
+    draws_.outlines = settings.outlines;
+    draws_.shadows = settings.shadows;
+    draws_.mmd_self_shadow = settings.mmd_self_shadow;
+    draws_.mmd_morph_tints = settings.mmd_morph_tints;
+    draws_.shadow_settings = settings.shadow_settings;
+    draws_.lighting = settings.lighting;
     std::string error;
     Toon::HandoffImage held;
     std::uint64_t handle = 0;
@@ -991,12 +1144,47 @@ private:
     panel_state_.samples = statistics.samples;
     panel_state_.generation = handoff ? generation_ : 0;
     panel_state_.readback_bytes = statistics.readback_bytes;
+    panel_state_.gpu_timing = statistics.gpu_timing;
     if (statistics.gpu_timing) panel_state_.gpu_ms = statistics.gpu_frame_ms;
+    panel_state_.device = statistics.device_name;
+    panel_state_.shadow_views = statistics.shadow_views;
+    panel_state_.shadow_unviewed = statistics.shadow_unviewed;
+    panel_state_.shadow_resolution = statistics.shadow_resolution;
+    panel_state_.shadow_layers = statistics.shadow_layers;
+    panel_state_.shadow_memory_bytes = statistics.shadow_memory_bytes;
+    panel_state_.meshes = draws_.draws.size();
+    panel_state_.lights = draws_.lights.size();
+    panel_state_.outline_draws = statistics.outline_draws;
+    panel_state_.shadow_caster_draws = statistics.shadow_caster_draws;
+    const auto count = [](toon_kumihimo::UploadCount& count, std::uint64_t session) {
+      count.last = session - count.session;
+      count.session = session;
+    };
+    count(panel_state_.topology, statistics.topology_uploads);
+    count(panel_state_.points, statistics.point_uploads);
+    count(panel_state_.materials, statistics.material_writes);
+    count(panel_state_.textures, statistics.texture_uploads);
+    count(panel_state_.skins, statistics.skin_uploads);
+    count(panel_state_.poses, statistics.pose_writes);
+    count(panel_state_.morphs, statistics.morph_uploads);
+    count(panel_state_.morph_weights, statistics.morph_weight_writes);
+    panel_state_.frames_rendered = statistics.frames_rendered;
+    panel_state_.pipelines_created = statistics.pipelines_created;
+    const auto& ring = renderer_->handoff_statistics();
+    panel_state_.slots = ring.slots;
+    panel_state_.held = ring.held;
+    panel_state_.frames_handed_off = ring.frames_handed_off;
+    panel_state_.release_waits = ring.release_waits;
+    panel_state_.validation = host_->validation();
+    panel_state_.validation_messages = host_->messages().count;
+    // The Inspector's text, its real-font runs as images of atlas pages.
+    const auto glyphs = panel_.Prepare(scale_, {kAtlasHandles});
     Check(vkResetCommandBuffer(commands_, 0), "vkResetCommandBuffer");
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Check(vkBeginCommandBuffer(commands_, &begin), "vkBeginCommandBuffer");
     if (!handoff) RecordUpload(color_);
+    RecordAtlas(glyphs.pages);
     VkClearValue clear{};
     clear.color = {{kBackground.x, kBackground.y, kBackground.z, 1.0F}};
     VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -1014,7 +1202,7 @@ private:
             static_cast<float>(scene_pixels_.y0) / scale_},
         {static_cast<float>(width) / scale_, static_cast<float>(height) / scale_}};
     list.commands.push_back(kumihimo::DrawImage{scene_rect, {handle}});
-    const auto& ui = panel_.paint().commands;
+    const auto& ui = glyphs.draw_list.commands;
     list.commands.insert(list.commands.end(), ui.begin(), ui.end());
     Check(kumihimo_->submit({kumihimo_frame_ + 1, logical, scale_}, list), "Kumihimo submit");
     ++kumihimo_frame_;
@@ -1381,6 +1569,8 @@ private:
   std::uint64_t kumihimo_frame_ = 0;
   std::uint64_t next_handle_ = 1;
   Upload upload_;
+  std::vector<AtlasPage> atlas_;
+  VkSampler atlas_sampler_ = VK_NULL_HANDLE;
   Readback readback_;
   toon_kumihimo::Panel panel_;
   toon_kumihimo::PanelState panel_state_;

@@ -1,0 +1,32 @@
+// Rows and headings the workspace's Inspector repeats. Classes select the
+// panel's style sheet rules: `attribute` and `value` text uses the real font.
+
+// A section heading, as the native viewport's collapsing headers title them.
+component Heading {
+    prop title: string
+    Text { classes: "heading"  text: title }
+}
+
+// One measurement: its name and its value.
+component Stat {
+    prop name: string
+    prop value: string
+    Row {
+        gap: 8
+        Text { classes: "attribute"  width: 120  text: name }
+        Text { classes: "value"  text: value }
+    }
+}
+
+// One upload kind: the last frame's count and the session's.
+component Count {
+    prop name: string
+    prop last: string
+    prop session: string
+    Row {
+        gap: 8
+        Text { classes: "attribute"  width: 120  text: name }
+        Text { classes: "value"  width: 72  text: last }
+        Text { classes: "value"  text: session }
+    }
+}

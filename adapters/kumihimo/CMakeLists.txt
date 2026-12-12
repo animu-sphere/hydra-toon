@@ -5,11 +5,45 @@
 include(ToonOpenUSD)
 toon_configure_openusd()
 toon_configure_kumihimo_dependencies()
+include(FetchContent)
+
+# The workspace UI is written in .kumihimo views (views/), embedded into the
+# panel library at build time; `--views <dir>` loads them from files instead.
+set(TOON_KUMIHIMO_VIEWS
+  "${CMAKE_CURRENT_SOURCE_DIR}/views/workspace.kumihimo"
+  "${CMAKE_CURRENT_SOURCE_DIR}/views/sections.kumihimo")
+set(embedded_views "${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_views.hpp")
+add_custom_command(OUTPUT "${embedded_views}"
+  COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${embedded_views}"
+    "-DINPUTS=${TOON_KUMIHIMO_VIEWS}"
+    -P "${PROJECT_SOURCE_DIR}/cmake/ToonEmbedViews.cmake"
+  DEPENDS ${TOON_KUMIHIMO_VIEWS} "${PROJECT_SOURCE_DIR}/cmake/ToonEmbedViews.cmake"
+  VERBATIM)
+
+# The panel: its runtime, views, text services and the smoke's comparison,
+# shared by the host and the window-free panel test.
+add_library(toon-kumihimo-panel STATIC
+  src/panel.cpp
+  src/text.cpp
+  src/compare.cpp
+  "${embedded_views}")
+toon_configure_warnings(toon-kumihimo-panel)
+target_include_directories(toon-kumihimo-panel PUBLIC src
+  PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(toon-kumihimo-panel PUBLIC kumihimo::core Toon::RenderWorld)
+target_compile_features(toon-kumihimo-panel PUBLIC cxx_std_20)
+target_compile_definitions(toon-kumihimo-panel PUBLIC NOMINMAX)
+if(TOON_KUMIHIMO_FONTS)
+  target_link_libraries(toon-kumihimo-panel PUBLIC kumihimo::fonts)
+  target_compile_definitions(toon-kumihimo-panel PUBLIC TOON_KUMIHIMO_FONTS=1)
+endif()
+# Noto Sans, Kumihimo's own OFL-1.1 fixture font, as the host's label face.
+FetchContent_GetProperties(kumihimo SOURCE_DIR TOON_KUMIHIMO_SOURCE_DIR)
+set(TOON_KUMIHIMO_FONT_DIR "${TOON_KUMIHIMO_SOURCE_DIR}/tests/fixtures/fonts")
+set(TOON_KUMIHIMO_FONT "${TOON_KUMIHIMO_FONT_DIR}/NotoSans-Regular.ttf")
 
 add_executable(toon-kumihimo-host
   src/main.cpp
-  src/panel.cpp
-  src/compare.cpp
   ../viewport/src/camera.cpp)
 toon_configure_warnings(toon-kumihimo-host)
 target_include_directories(toon-kumihimo-host PRIVATE
@@ -17,12 +51,35 @@ target_include_directories(toon-kumihimo-host PRIVATE
   "${PROJECT_SOURCE_DIR}/adapters/viewport/src"
   "${PROJECT_SOURCE_DIR}/validation")
 target_link_libraries(toon-kumihimo-host PRIVATE
-  toon-hydra2-runtime usdImaging usdGeom usd Toon::Vulkan Vulkan::Vulkan
+  toon-kumihimo-panel toon-hydra2-runtime usdImaging usdGeom usd Toon::Vulkan Vulkan::Vulkan
   kumihimo::vulkan)
 target_compile_features(toon-kumihimo-host PRIVATE cxx_std_20)
 target_compile_definitions(toon-kumihimo-host PRIVATE NOMINMAX
   _SILENCE_CXX20_OLD_SHARED_PTR_ATOMIC_SUPPORT_DEPRECATION_WARNING)
 add_dependencies(toon-kumihimo-host toon-renderer-shaders)
+
+# The HarfBuzz and FreeType DLLs the fonts module loads, when they are DLLs,
+# beside each executable that loads them.
+function(toon_copy_kumihimo_font_dlls target)
+  if(TOON_KUMIHIMO_FONT_DLLS)
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${TOON_KUMIHIMO_FONT_DLLS}
+        "$<TARGET_FILE_DIR:${target}>"
+      VERBATIM)
+  endif()
+endfunction()
+
+if(TOON_KUMIHIMO_FONTS)
+  # The font beside the executable with its licence.
+  toon_copy_kumihimo_font_dlls(toon-kumihimo-host)
+  add_custom_command(TARGET toon-kumihimo-host POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory
+      "$<TARGET_FILE_DIR:toon-kumihimo-host>/kumihimo-fonts"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${TOON_KUMIHIMO_FONT}"
+      "${TOON_KUMIHIMO_FONT_DIR}/NotoSans-OFL.txt"
+      "$<TARGET_FILE_DIR:toon-kumihimo-host>/kumihimo-fonts"
+    VERBATIM)
+endif()
 
 # Kumihimo's SPIR-V beside the executable; the host reads it and passes the
 # words to Kumihimo.
@@ -39,12 +96,15 @@ add_custom_command(TARGET toon-kumihimo-host POST_BUILD
 
 if(TOON_BUILD_TESTS)
   toon_openusd_root(TOON_PXR_ROOT)
-  add_executable(toon-kumihimo-panel-test
-    tests/panel_test.cpp src/panel.cpp src/compare.cpp)
+  add_executable(toon-kumihimo-panel-test tests/panel_test.cpp)
   toon_configure_warnings(toon-kumihimo-panel-test)
-  target_include_directories(toon-kumihimo-panel-test PRIVATE src)
-  target_link_libraries(toon-kumihimo-panel-test PRIVATE kumihimo::core Toon::RenderWorld)
-  add_test(NAME toon-kumihimo-panel COMMAND toon-kumihimo-panel-test)
+  target_link_libraries(toon-kumihimo-panel-test PRIVATE toon-kumihimo-panel)
+  set(panel_font "")
+  if(TOON_KUMIHIMO_FONTS)
+    set(panel_font "${TOON_KUMIHIMO_FONT}")
+    toon_copy_kumihimo_font_dlls(toon-kumihimo-panel-test)
+  endif()
+  add_test(NAME toon-kumihimo-panel COMMAND toon-kumihimo-panel-test ${panel_font})
   set_tests_properties(toon-kumihimo-panel PROPERTIES LABELS "kumihimo")
 
   # A brief scripted run on a committed stage: under validation, presented

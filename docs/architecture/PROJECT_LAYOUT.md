@@ -507,9 +507,15 @@ The Kumihimo host of policy §9 is `adapters/kumihimo/` (`toon-kumihimo-host`),
 a Win32 executable built only with `TOON_ENABLE_KUMIHIMO`, which requires the
 Hydra adapter, the Vulkan backend and Windows, and never installed.
 `src/main.cpp` owns the window, Win32 messages, instance, surface, device,
-swapchain and frame loop; `src/panel.*` owns the Kumihimo UI document, its
-layout and paint and its input; `src/compare.*` owns the smoke's
-comparison with the reference composite. It lends its device through
+swapchain and frame loop. `src/panel.*` mounts the workspace views in a
+Kumihimo `authoring::Runtime`. It supplies their inputs and commands, styles
+them, and turns their bindings into the frame's render settings. The views,
+`views/*.kumihimo`, are embedded into the `toon-kumihimo-panel` library at
+build time by `cmake/ToonEmbedViews.cmake`. `src/text.*` routes the label
+face to Kumihimo's HarfBuzz/FreeType shaper and other text to its placeholder
+shaper. It lowers the label runs into glyph-atlas pages, which the host
+uploads each frame. `src/compare.*` owns the smoke's comparison with the
+reference composite. It lends its device through
 `validation/lending_host.hpp`, which accepts the instance and device
 extensions a presenting host adds (surface and swapchain), and loads the
 avatar through `stage_scene.hpp` and the viewport's `camera.cpp`, as the
@@ -533,7 +539,11 @@ Kumihimo (formerly Tessera) is acquired by
 `toon_configure_kumihimo_dependencies()` in `cmake/ToonDependencies.cmake`:
 `FetchContent` from Kumihimo's repository at a pinned commit, embedded with
 `KUMIHIMO_BUILD_VULKAN=ON` and its tests, examples, tools and install rules
-off, linked as `kumihimo::vulkan`. Kumihimo checks its own `slangc`
+off, linked as `kumihimo::vulkan`. With `TOON_KUMIHIMO_FONTS` (on by
+default), its fonts module is built too and linked as `kumihimo::fonts`. It
+uses an installed HarfBuzz 10.2.0 and FreeType 2.13.3, whose DLLs are copied
+beside the host and its test, together with Kumihimo's Noto Sans fixture and
+its OFL licence. Kumihimo checks its own `slangc`
 version; the project passes it the `slangc` it found. Kumihimo's SPIR-V
 artifacts are copied beside the executable at build time and read by the
 host, which passes their words to Kumihimo. No other target links Kumihimo,

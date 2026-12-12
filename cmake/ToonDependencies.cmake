@@ -121,8 +121,9 @@ endfunction()
 
 # Kumihimo (formerly Tessera) for the Kumihimo host (GPU handoff policy §9,
 # HOST-Q3): its repository at a pinned commit, embedded with only its optional
-# Vulkan module, linked as kumihimo::vulkan. Its tools, install rules, tests
-# and examples stay off. The commit is the v0.7.0 release; bind_image keeps
+# Vulkan module, linked as kumihimo::vulkan, and with its fonts module
+# (kumihimo::fonts) when TOON_KUMIHIMO_FONTS is on. Its tools, install rules,
+# tests and examples stay off. The commit is the v0.7.0 release; bind_image keeps
 # its per-binding ImageAlpha (HOST-Q2). A pin moves only with a report that
 # reruns the host's smoke. Kumihimo checks its own slangc version and is
 # passed the one this project found. FETCHCONTENT_SOURCE_DIR_KUMIHIMO may name
@@ -136,7 +137,47 @@ function(toon_configure_kumihimo_dependencies)
   endif()
   include(FetchContent)
   set(KUMIHIMO_BUILD_VULKAN ON CACHE BOOL "" FORCE)
-  set(KUMIHIMO_BUILD_FONTS OFF CACHE BOOL "" FORCE)
+  # The fonts module (TOON_KUMIHIMO_FONTS) finds HarfBuzz and FreeType as
+  # installed; nothing is fetched. A vcpkg classic-mode x64-windows tree under
+  # TOON_VCPKG_ROOT is searched too. That root is cached from the first
+  # configure's VCPKG_ROOT, because ost runs later configures in a clean
+  # environment.
+  if(TOON_KUMIHIMO_FONTS)
+    set(TOON_VCPKG_ROOT "$ENV{VCPKG_ROOT}" CACHE PATH
+      "vcpkg classic-mode root searched for HarfBuzz and FreeType")
+    if(TOON_VCPKG_ROOT AND EXISTS "${TOON_VCPKG_ROOT}/installed/x64-windows")
+      list(APPEND CMAKE_PREFIX_PATH "${TOON_VCPKG_ROOT}/installed/x64-windows")
+      # vcpkg's package files name their tree through the variables its
+      # toolchain file sets.
+      set(VCPKG_INSTALLED_DIR "${TOON_VCPKG_ROOT}/installed")
+      set(_VCPKG_INSTALLED_DIR "${VCPKG_INSTALLED_DIR}")
+      set(VCPKG_TARGET_TRIPLET x64-windows)
+    endif()
+    find_package(harfbuzz CONFIG QUIET)
+    find_package(Freetype 2.13.3 EXACT QUIET)
+    if(NOT harfbuzz_FOUND OR NOT Freetype_FOUND)
+      message(FATAL_ERROR "TOON_KUMIHIMO_FONTS needs HarfBuzz 10.2.0 and FreeType 2.13.3 "
+        "(CMAKE_PREFIX_PATH, or VCPKG_ROOT/TOON_VCPKG_ROOT with an "
+        "x64-windows tree); "
+        "configure with TOON_KUMIHIMO_FONTS=OFF for placeholder glyphs")
+    endif()
+    set(KUMIHIMO_BUILD_FONTS ON CACHE BOOL "" FORCE)
+    # The DLLs beside the import libraries (vcpkg's bin beside lib), copied
+    # next to the host and its tests. HarfBuzz's vcpkg target is UNKNOWN, so
+    # TARGET_RUNTIME_DLLS misses it, and that list would carry OpenUSD too.
+    set(dlls)
+    foreach(library IN ITEMS "${HARFBUZZ_LIBRARY_RELEASE}" "${FREETYPE_LIBRARY_RELEASE}")
+      get_filename_component(directory "${library}" DIRECTORY)
+      get_filename_component(name "${library}" NAME_WE)
+      if(library AND EXISTS "${directory}/../bin/${name}.dll")
+        get_filename_component(dll "${directory}/../bin/${name}.dll" ABSOLUTE)
+        list(APPEND dlls "${dll}")
+      endif()
+    endforeach()
+    set(TOON_KUMIHIMO_FONT_DLLS "${dlls}" PARENT_SCOPE)
+  else()
+    set(KUMIHIMO_BUILD_FONTS OFF CACHE BOOL "" FORCE)
+  endif()
   set(KUMIHIMO_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
   set(KUMIHIMO_BUILD_TESTING OFF CACHE BOOL "" FORCE)
   set(KUMIHIMO_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
