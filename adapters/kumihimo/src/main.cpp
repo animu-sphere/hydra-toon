@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// The Tessera host of GPU handoff policy §9: a Win32 window whose swapchain
-// image shows an avatar drawn through the GPU handoff and Tessera UI drawn
-// through tessera::vulkan, in one render pass. The host lends its device to
-// the renderer, binds each handed-off slot to Tessera as a premultiplied
+// The Kumihimo host of GPU handoff policy §9: a Win32 window whose swapchain
+// image shows an avatar drawn through the GPU handoff and Kumihimo UI drawn
+// through kumihimo::vulkan, in one render pass. The host lends its device to
+// the renderer, binds each handed-off slot to Kumihimo as a premultiplied
 // image, waits for the handoff's timeline value at the fragment stage, and
 // releases the slot with its own timeline value. A readback mode draws the
 // same frames from ColorProducts uploaded to a host image. --smoke checks the
@@ -16,7 +16,7 @@
 
 #include <pxr/usd/usd/stage.h>
 
-#include <tessera/vulkan/renderer.hpp>
+#include <kumihimo/vulkan/renderer.hpp>
 
 #include <toon/vulkan_handoff.hpp>
 
@@ -62,7 +62,7 @@ void Check(VkResult result, const char* operation) {
   }
 }
 
-void Check(const std::vector<tessera::Diagnostic>& diagnostics, const char* operation) {
+void Check(const std::vector<kumihimo::Diagnostic>& diagnostics, const char* operation) {
   if (diagnostics.empty()) return;
   for (const auto& d : diagnostics) {
     std::cerr << d.code << " at '" << d.path << "': " << d.message << '\n';
@@ -72,7 +72,7 @@ void Check(const std::vector<tessera::Diagnostic>& diagnostics, const char* oper
 
 struct Arguments {
   std::string shaders;
-  std::string tessera_shaders;
+  std::string kumihimo_shaders;
   std::string stage;
   std::uint32_t samples = 4;
   std::uint32_t width = 1280;
@@ -94,7 +94,7 @@ Arguments Parse(int argc, char** argv) {
     };
     const auto number = [&] { return static_cast<std::uint32_t>(std::stoul(value())); };
     if (argument == "--shaders") arguments.shaders = value();
-    else if (argument == "--tessera-shaders") arguments.tessera_shaders = value();
+    else if (argument == "--kumihimo-shaders") arguments.kumihimo_shaders = value();
     else if (argument == "--stage") arguments.stage = value();
     else if (argument == "--samples") arguments.samples = number();
     else if (argument == "--width") arguments.width = number();
@@ -106,9 +106,9 @@ Arguments Parse(int argc, char** argv) {
     else if (argument == "--warmup") arguments.warmup = number();
     else Require(false, "unknown argument " + argument);
   }
-  Require(!arguments.shaders.empty() && !arguments.tessera_shaders.empty() &&
+  Require(!arguments.shaders.empty() && !arguments.kumihimo_shaders.empty() &&
               !arguments.stage.empty(),
-      "usage: toon-tessera-host --shaders DIR --tessera-shaders DIR --stage FILE "
+      "usage: toon-kumihimo-host --shaders DIR --kumihimo-shaders DIR --stage FILE "
       "[--samples N] [--width W] [--height H] [--readback] [--smoke DIR | "
       "--measure FILE [--frames N] [--warmup N]]");
   Require(arguments.smoke.empty() || arguments.measure.empty(),
@@ -130,7 +130,7 @@ std::vector<std::uint32_t> ReadSpirv(const std::filesystem::path& path) {
 }
 
 // Largest float logical length whose ceil(length * scale) equals the
-// physical extent, as Tessera computes it.
+// physical extent, as Kumihimo computes it.
 float LogicalLength(std::uint32_t pixels, float scale) {
   float value = static_cast<float>(static_cast<double>(pixels) / scale);
   while (std::ceil(static_cast<double>(value) * scale) > pixels) {
@@ -227,13 +227,13 @@ public:
       return;
     }
     vkDeviceWaitIdle(device_);
-    if (tessera_) {
-      tessera_->retire(tessera_frame_);
+    if (kumihimo_) {
+      kumihimo_->retire(kumihimo_frame_);
       for (const auto& [key, handle] : slot_handles_) {
-        (void)tessera_->unbind_image({handle.handle});
+        (void)kumihimo_->unbind_image({handle.handle});
       }
-      if (upload_.handle != 0) (void)tessera_->unbind_image({upload_.handle});
-      tessera_.reset();
+      if (upload_.handle != 0) (void)kumihimo_->unbind_image({upload_.handle});
+      kumihimo_.reset();
     }
     // The handoff renderer's teardown waits for release values not yet
     // reached, so it goes before the host's timeline semaphore.
@@ -269,7 +269,7 @@ public:
 
   LRESULT Message(UINT message, WPARAM wparam, LPARAM lparam) try {
     const auto point = [&] {
-      return tessera::Point{(static_cast<float>(GET_X_LPARAM(lparam)) + 0.5F) / scale_,
+      return kumihimo::Point{(static_cast<float>(GET_X_LPARAM(lparam)) + 0.5F) / scale_,
           (static_cast<float>(GET_Y_LPARAM(lparam)) + 0.5F) / scale_};
     };
     switch (message) {
@@ -294,44 +294,44 @@ public:
       else if (wparam == 'F' && camera_)
         camera_->Reset();
       else if (wparam == VK_ESCAPE) {
-        if (panel_.resizing()) {
-          DispatchUi(tessera::PointerCancel{{1}});
+        if (panel_.resizing() || panel_.scrolling()) {
+          DispatchUi(kumihimo::PointerCancel{{1}});
           ReleaseCapture();
         } else
           closed_ = true;
       } else if (wparam == VK_TAB) {
         if (GetKeyState(VK_SHIFT) < 0)
-          DispatchUi(tessera::FocusPrevious{});
+          DispatchUi(kumihimo::FocusPrevious{});
         else
-          DispatchUi(tessera::FocusNext{});
+          DispatchUi(kumihimo::FocusNext{});
       } else if (wparam == VK_RETURN && (lparam & (1LL << 30)) == 0) {
-        DispatchUi(tessera::Activate{});
+        DispatchUi(kumihimo::Activate{});
       } else if (wparam == VK_LEFT)
-        DispatchUi(tessera::Navigate{tessera::Direction::left});
+        DispatchUi(kumihimo::Navigate{kumihimo::Direction::left});
       else if (wparam == VK_RIGHT)
-        DispatchUi(tessera::Navigate{tessera::Direction::right});
+        DispatchUi(kumihimo::Navigate{kumihimo::Direction::right});
       else if (wparam == VK_UP)
-        DispatchUi(tessera::Navigate{tessera::Direction::up});
+        DispatchUi(kumihimo::Navigate{kumihimo::Direction::up});
       else if (wparam == VK_DOWN)
-        DispatchUi(tessera::Navigate{tessera::Direction::down});
+        DispatchUi(kumihimo::Navigate{kumihimo::Direction::down});
       else if (wparam == VK_HOME)
-        DispatchUi(tessera::KeyDown{tessera::Key::home});
+        DispatchUi(kumihimo::KeyDown{kumihimo::Key::home});
       else if (wparam == VK_END)
-        DispatchUi(tessera::KeyDown{tessera::Key::end});
+        DispatchUi(kumihimo::KeyDown{kumihimo::Key::end});
       return 0;
     case WM_LBUTTONDOWN:
-      DispatchUi(tessera::PointerDown{{1}, point()});
+      DispatchUi(kumihimo::PointerDown{{1}, point()});
       SetCapture(window_);
       return 0;
     case WM_LBUTTONUP: {
-      DispatchUi(tessera::PointerUp{{1}, point()}, true);
+      DispatchUi(kumihimo::PointerUp{{1}, point()}, true);
       if (GetCapture() == window_)
         ReleaseCapture();
       return 0;
     }
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:
-      if (!panel_.IsScenePoint(point()) || panel_.resizing())
+      if (!panel_.IsScenePoint(point()) || panel_.resizing() || panel_.scrolling())
         return 0;
       dragging_ = true;
       panning_ = message == WM_MBUTTONDOWN;
@@ -359,35 +359,35 @@ public:
           camera_->Orbit(dx, dy);
         drag_ = now;
       } else
-        DispatchUi(tessera::PointerMove{{1}, point()});
+        DispatchUi(kumihimo::PointerMove{{1}, point()});
       return 0;
     case WM_MOUSELEAVE:
       if (GetCapture() != window_)
-        DispatchUi(tessera::PointerCancel{{1}});
+        DispatchUi(kumihimo::PointerCancel{{1}});
       return 0;
     case WM_MOUSEWHEEL: {
       POINT client{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       ScreenToClient(window_, &client);
-      const tessera::Point position{(static_cast<float>(client.x) + 0.5F) / scale_,
+      const kumihimo::Point position{(static_cast<float>(client.x) + 0.5F) / scale_,
           (static_cast<float>(client.y) + 0.5F) / scale_};
       const float steps = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
       if (camera_ && panel_.IsScenePoint(position))
         camera_->Dolly(steps);
       else
-        DispatchUi(tessera::Scroll{position, {0, -steps * 40.0F}});
+        DispatchUi(kumihimo::Scroll{position, {0, -steps * 40.0F}});
       return 0;
     }
     case WM_CAPTURECHANGED:
     case WM_KILLFOCUS:
       dragging_ = false;
-      DispatchUi(tessera::PointerCancel{{1}});
+      DispatchUi(kumihimo::PointerCancel{{1}});
       return 0;
     case WM_SETCURSOR:
       if (LOWORD(lparam) == HTCLIENT) {
         POINT client{};
         GetCursorPos(&client);
         ScreenToClient(window_, &client);
-        const tessera::Point position{static_cast<float>(client.x) / scale_,
+        const kumihimo::Point position{static_cast<float>(client.x) / scale_,
             static_cast<float>(client.y) / scale_};
         const bool resize = panel_.resizing() || panel_.HitsSplitter(position);
         SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(resize ? 32644 : 32512)));
@@ -407,24 +407,24 @@ public:
 private:
   template <class T>
   void DispatchUi(T data, bool click = false) {
-    const tessera::InputEvent event{std::chrono::microseconds(Toon::SteadyNanoseconds() / 1000),
+    const kumihimo::InputEvent event{std::chrono::microseconds(Toon::SteadyNanoseconds() / 1000),
         std::move(data)};
     for (const auto action : panel_.Dispatch(event)) {
       switch (action) {
-      case toon_tessera::PanelAction::SwitchPath:
+      case toon_kumihimo::PanelAction::SwitchPath:
         handoff_ = !handoff_;
         if (click)
           ++switch_clicks_;
         break;
-      case toon_tessera::PanelAction::ResetCamera:
+      case toon_kumihimo::PanelAction::ResetCamera:
         if (camera_)
           camera_->Reset();
         break;
-      case toon_tessera::PanelAction::ZoomIn:
+      case toon_kumihimo::PanelAction::ZoomIn:
         if (camera_)
           camera_->Dolly(1);
         break;
-      case toon_tessera::PanelAction::ZoomOut:
+      case toon_kumihimo::PanelAction::ZoomOut:
         if (camera_)
           camera_->Dolly(-1);
         break;
@@ -432,7 +432,7 @@ private:
     }
   }
 
-  toon_tessera::PixelRect Pixels(tessera::Rect rect) const {
+  toon_kumihimo::PixelRect Pixels(kumihimo::Rect rect) const {
     const auto pixel = [&](float logical, std::uint32_t limit) {
       return static_cast<std::uint32_t>(std::clamp(
           std::round(static_cast<double>(logical) * scale_), 0.0, static_cast<double>(limit)));
@@ -456,11 +456,11 @@ private:
     type.lpfnWndProc = WindowProc;
     type.hInstance = instance;
     type.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW
-    type.lpszClassName = L"toon-tessera-host";
+    type.lpszClassName = L"toon-kumihimo-host";
     RegisterClassW(&type);
     RECT rect{0, 0, static_cast<LONG>(arguments_.width), static_cast<LONG>(arguments_.height)};
     const DWORD style = WS_OVERLAPPEDWINDOW;
-    window_ = CreateWindowExW(0, type.lpszClassName, L"hydra-toon on Tessera", style,
+    window_ = CreateWindowExW(0, type.lpszClassName, L"hydra-toon on Kumihimo", style,
         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, nullptr, nullptr,
         instance, this);
     Require(window_ != nullptr, "CreateWindowExW failed");
@@ -546,23 +546,23 @@ private:
     Require(renderer_ != nullptr, error);
     Require(renderer_->SetBackground({Toon::BackgroundMode::Transparent, {}}, error), error);
 
-    const std::filesystem::path directory = arguments_.tessera_shaders;
-    tessera_vertex_ = ReadSpirv(directory / "primitive.vertex.spv");
-    tessera_fragment_ = ReadSpirv(directory / "primitive.fragment.spv");
-    tessera_image_ = ReadSpirv(directory / "primitive.image.spv");
-    tessera_batch_ = ReadSpirv(directory / "primitive.batch.spv");
-    tessera::VulkanContext context;
+    const std::filesystem::path directory = arguments_.kumihimo_shaders;
+    kumihimo_vertex_ = ReadSpirv(directory / "primitive.vertex.spv");
+    kumihimo_fragment_ = ReadSpirv(directory / "primitive.fragment.spv");
+    kumihimo_image_ = ReadSpirv(directory / "primitive.image.spv");
+    kumihimo_batch_ = ReadSpirv(directory / "primitive.batch.spv");
+    kumihimo::VulkanContext context;
     context.physical_device = physical_;
     context.device = device_;
     context.render_pass = pass_;
     context.format = format_;
-    context.vertex_spirv = tessera_vertex_;
-    context.fragment_spirv = tessera_fragment_;
-    context.image_spirv = tessera_image_;
-    context.batch_vertex_spirv = tessera_batch_;
+    context.vertex_spirv = kumihimo_vertex_;
+    context.fragment_spirv = kumihimo_fragment_;
+    context.image_spirv = kumihimo_image_;
+    context.batch_vertex_spirv = kumihimo_batch_;
     context.max_images = 32;
     context.placeholder_text = true;
-    tessera_ = std::make_unique<tessera::VulkanRenderer>(context);
+    kumihimo_ = std::make_unique<kumihimo::VulkanRenderer>(context);
   }
 
   void CreateSwapchain() {
@@ -758,10 +758,10 @@ private:
     upload_ = {};
   }
 
-  // After WaitFrame: the old image's last Tessera frame has been retired.
+  // After WaitFrame: the old image's last Kumihimo frame has been retired.
   void EnsureUpload(std::uint32_t width, std::uint32_t height) {
     if (upload_.image && upload_.width == width && upload_.height == height) return;
-    if (upload_.handle != 0) Check(tessera_->unbind_image({upload_.handle}), "unbind upload");
+    if (upload_.handle != 0) Check(kumihimo_->unbind_image({upload_.handle}), "unbind upload");
     DestroyUpload();
     upload_.width = width;
     upload_.height = height;
@@ -793,8 +793,8 @@ private:
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
         upload_.staging, upload_.staging_memory, upload_.mapped);
     upload_.handle = next_handle_++;
-    Check(tessera_->bind_image({upload_.handle}, upload_.view, sampler_,
-              tessera::ImageAlpha::premultiplied),
+    Check(kumihimo_->bind_image({upload_.handle}, upload_.view, sampler_,
+              kumihimo::ImageAlpha::premultiplied),
         "bind upload");
   }
 
@@ -887,7 +887,7 @@ private:
     return !closed_;
   }
 
-  // Waits for the host's previous frame, retires it in Tessera, and unbinds
+  // Waits for the host's previous frame, retires it in Kumihimo, and unbinds
   // handles of older ring generations, whose slots the renderer may destroy
   // once their releases are reached.
   void WaitFrame() {
@@ -895,10 +895,10 @@ private:
     Check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX), "vkWaitForFences");
     Check(vkResetFences(device_, 1, &fence_), "vkResetFences");
     submitted_ = false;
-    tessera_->retire(tessera_frame_);
+    kumihimo_->retire(kumihimo_frame_);
     for (auto it = slot_handles_.begin(); it != slot_handles_.end();) {
       if (it->second.generation != generation_) {
-        Check(tessera_->unbind_image({it->second.handle}), "unbind old slot");
+        Check(kumihimo_->unbind_image({it->second.handle}), "unbind old slot");
         it = slot_handles_.erase(it);
       } else {
         ++it;
@@ -911,8 +911,8 @@ private:
     auto found = slot_handles_.find(key);
     if (found != slot_handles_.end()) return found->second.handle;
     const std::uint64_t handle = next_handle_++;
-    Check(tessera_->bind_image({handle}, reinterpret_cast<VkImageView>(image.view), sampler_,
-              tessera::ImageAlpha::premultiplied),
+    Check(kumihimo_->bind_image({handle}, reinterpret_cast<VkImageView>(image.view), sampler_,
+              kumihimo::ImageAlpha::premultiplied),
         "bind handed-off slot");
     slot_handles_[key] = {handle, image.generation};
     return handle;
@@ -933,7 +933,7 @@ private:
     const std::int64_t start = Toon::SteadyNanoseconds();
     if (resized_) RecreateSwapchain();
     if (swapchain_ == VK_NULL_HANDLE) return result;
-    const tessera::Size logical{
+    const kumihimo::Size logical{
         LogicalLength(extent_.width, scale_), LogicalLength(extent_.height, scale_)};
     panel_.Update(panel_state_, logical);
     scene_pixels_ = Pixels(panel_.viewport());
@@ -959,11 +959,11 @@ private:
     const std::int64_t render_start = Toon::SteadyNanoseconds();
     if (handoff) {
       // A new extent starts a new ring generation, whose RenderHandoff may
-      // destroy the old slots: their Tessera handles go first. WaitFrame
+      // destroy the old slots: their Kumihimo handles go first. WaitFrame
       // retired every frame that drew them.
       if (width != handoff_width_ || height != handoff_height_) {
         for (const auto& [key, slot] : slot_handles_) {
-          Check(tessera_->unbind_image({slot.handle}), "unbind old slot");
+          Check(kumihimo_->unbind_image({slot.handle}), "unbind old slot");
         }
         slot_handles_.clear();
         handoff_width_ = width;
@@ -1006,24 +1006,24 @@ private:
     pass.clearValueCount = 1;
     pass.pClearValues = &clear;
     vkCmdBeginRenderPass(commands_, &pass, VK_SUBPASS_CONTENTS_INLINE);
-    tessera_->set_target({commands_, extent_});
-    tessera::UiDrawList list;
+    kumihimo_->set_target({commands_, extent_});
+    kumihimo::UiDrawList list;
     // The avatar first, as it is: a premultiplied image over the clear colour.
-    const tessera::Rect scene_rect{
+    const kumihimo::Rect scene_rect{
         {static_cast<float>(scene_pixels_.x0) / scale_,
             static_cast<float>(scene_pixels_.y0) / scale_},
         {static_cast<float>(width) / scale_, static_cast<float>(height) / scale_}};
-    list.commands.push_back(tessera::DrawImage{scene_rect, {handle}});
+    list.commands.push_back(kumihimo::DrawImage{scene_rect, {handle}});
     const auto& ui = panel_.paint().commands;
     list.commands.insert(list.commands.end(), ui.begin(), ui.end());
-    Check(tessera_->submit({tessera_frame_ + 1, logical, scale_}, list), "Tessera submit");
-    ++tessera_frame_;
+    Check(kumihimo_->submit({kumihimo_frame_ + 1, logical, scale_}, list), "Kumihimo submit");
+    ++kumihimo_frame_;
     vkCmdEndRenderPass(commands_);
     if (capture) RecordCapture(images_[index]);
     Check(vkEndCommandBuffer(commands_), "vkEndCommandBuffer");
 
     // Waits: the swapchain image at colour output, and on the handoff path
-    // the frame's timeline value where Tessera samples it.
+    // the frame's timeline value where Kumihimo samples it.
     std::vector<VkSemaphore> waits{acquired_};
     std::vector<VkPipelineStageFlags> stages{VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
     std::vector<std::uint64_t> wait_values{0};
@@ -1115,23 +1115,23 @@ private:
       // Frames in flight settle before the captured frame.
       for (int i = 0; i < 4; ++i) (void)Drawn(false);
       FrameResult frame = Drawn(true);
-      const tessera::Rect bounds = panel_.bounds("toolbar");
+      const kumihimo::Rect bounds = panel_.bounds("toolbar");
       // The toolbar's pixels, one wider on each side for its edge coverage.
       const auto pixel = [&](float logical, std::uint32_t limit, float offset) {
         const double value = std::floor(static_cast<double>(logical) * scale_ + offset);
         return static_cast<std::uint32_t>(std::clamp(value, 0.0, static_cast<double>(limit)));
       };
-      toon_tessera::PixelRect excluded;
+      toon_kumihimo::PixelRect excluded;
       excluded.x0 = pixel(bounds.origin.x, extent_.width, -1);
       excluded.y0 = pixel(bounds.origin.y, extent_.height, -1);
       excluded.x1 = pixel(bounds.origin.x + bounds.size.width, extent_.width, 2);
       excluded.y1 = pixel(bounds.origin.y + bounds.size.height, extent_.height, 2);
       const bool bgra = format_ == VK_FORMAT_B8G8R8A8_SRGB;
-      const auto comparison = toon_tessera::CompareComposite(frame.presented, extent_.width,
+      const auto comparison = toon_kumihimo::CompareComposite(frame.presented, extent_.width,
           extent_.height, bgra, frame.product, kBackground, scene_pixels_, excluded);
       const std::string file = (std::filesystem::path(arguments_.smoke) /
           (std::to_string(++number) + "-" + name + ".ppm")).string();
-      toon_tessera::WritePpm(file, frame.presented, extent_.width, extent_.height, bgra);
+      toon_kumihimo::WritePpm(file, frame.presented, extent_.width, extent_.height, bgra);
       // One 8-bit step: the GPU blends in float and rounds its sRGB encode.
       const bool ok = comparison.max_difference <= 1 && comparison.pixels > 0;
       passed = passed && ok;
@@ -1199,6 +1199,22 @@ private:
     SendMessageW(window_, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA),
         MAKELPARAM(wheel.x, wheel.y));
 
+    // The Inspector's scrollbar thumb, dragged natively across a rendered
+    // frame, moves the Inspector and not the camera.
+    const float scrolled = panel_.inspector_scroll();
+    const POINT thumb = center("inspector-scrollbar-thumb");
+    SendMessageW(window_, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(thumb.x, thumb.y));
+    SendMessageW(window_, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(thumb.x, thumb.y + 12));
+    (void)Drawn(false);
+    SendMessageW(window_, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(thumb.x, thumb.y + 24));
+    SendMessageW(window_, WM_LBUTTONUP, 0, MAKELPARAM(thumb.x, thumb.y + 24));
+    Require(!panel_.scrolling() && panel_.inspector_scroll() > scrolled,
+        "native scrollbar drag did not scroll the inspector and release");
+    Require(camera_->View(1).view == initial_camera, "scrollbar drag leaked to the camera");
+    SendMessageW(window_, WM_MOUSEWHEEL, MAKEWPARAM(0, 10 * WHEEL_DELTA),
+        MAKELPARAM(wheel.x, wheel.y));
+    Require(panel_.inspector_scroll() == scrolled, "wheel did not return the inspector to its top");
+
     const auto sidebar = panel_.sidebar_size();
     const POINT separator = center("workspace-handle");
     SendMessageW(window_, WM_LBUTTONDOWN, MK_LBUTTON,
@@ -1233,7 +1249,7 @@ private:
     const std::uint32_t validation = host_->messages().count;
     passed = passed && validation == 0 && host_->validation();
     std::ofstream out(std::filesystem::path(arguments_.smoke) / "smoke.json");
-    out << "{\n  \"tool\": \"toon-tessera-host\",\n  \"stage\": \"" << Escape(arguments_.stage)
+    out << "{\n  \"tool\": \"toon-kumihimo-host\",\n  \"stage\": \"" << Escape(arguments_.stage)
         << "\",\n  \"device\": \"" << Escape(renderer_->statistics().device_name)
         << "\",\n  \"format\": " << format_ << ",\n  \"scale\": " << scale_
         << ",\n  \"validation\": " << (host_->validation() ? "true" : "false")
@@ -1296,7 +1312,7 @@ private:
                 << " ms, gpu p50 " << gpu.Percentile(50) << " ms, " << bytes << " bytes\n";
     }
     std::ofstream out(arguments_.measure);
-    out << std::setprecision(6) << "{\n  \"tool\": \"toon-tessera-host\",\n"
+    out << std::setprecision(6) << "{\n  \"tool\": \"toon-kumihimo-host\",\n"
         << "  \"stage\": \"" << Escape(arguments_.stage) << "\",\n"
         << "  \"device\": \"" << Escape(renderer_->statistics().device_name) << "\",\n"
         << "  \"driver_version\": \"" << Escape(renderer_->statistics().driver_version)
@@ -1343,7 +1359,7 @@ private:
   bool panning_ = false;
   std::exception_ptr input_error_;
   POINT drag_{};
-  toon_tessera::PixelRect scene_pixels_;
+  toon_kumihimo::PixelRect scene_pixels_;
   std::uint64_t switch_clicks_ = 0;
 
   std::unique_ptr<toon_stage::Scene> scene_;
@@ -1357,17 +1373,17 @@ private:
   std::uint32_t handoff_height_ = 0;
   std::map<std::pair<std::uint64_t, std::uint32_t>, SlotHandle> slot_handles_;
 
-  std::vector<std::uint32_t> tessera_vertex_;
-  std::vector<std::uint32_t> tessera_fragment_;
-  std::vector<std::uint32_t> tessera_image_;
-  std::vector<std::uint32_t> tessera_batch_;
-  std::unique_ptr<tessera::VulkanRenderer> tessera_;
-  std::uint64_t tessera_frame_ = 0;
+  std::vector<std::uint32_t> kumihimo_vertex_;
+  std::vector<std::uint32_t> kumihimo_fragment_;
+  std::vector<std::uint32_t> kumihimo_image_;
+  std::vector<std::uint32_t> kumihimo_batch_;
+  std::unique_ptr<kumihimo::VulkanRenderer> kumihimo_;
+  std::uint64_t kumihimo_frame_ = 0;
   std::uint64_t next_handle_ = 1;
   Upload upload_;
   Readback readback_;
-  toon_tessera::Panel panel_;
-  toon_tessera::PanelState panel_state_;
+  toon_kumihimo::Panel panel_;
+  toon_kumihimo::PanelState panel_state_;
 };
 
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {

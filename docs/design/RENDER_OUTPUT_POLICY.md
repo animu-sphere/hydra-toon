@@ -147,7 +147,7 @@ A later zero-copy integration must describe more than an image handle:
 | Resource state | Image layout/resource state and required transitions |
 
 Vulkan, WebGPU and Hgi can expose different native APIs while sharing these
-logical meanings. Viewport, Hydra host, Tessera, Mimikuri and video compositors
+logical meanings. Viewport, Hydra host, Kumihimo, Mimikuri and video compositors
 are prospective consumers. Concrete API and synchronization choices belong
 to their integration work; this policy does not assert those integrations
 exist or promise a universal cross-API handle. The integration also

@@ -1,5 +1,7 @@
 # Tessera v0.6.0 dedicated viewport UI
 
+> Later: [report 124](124-2026-12-12-kumihimo-v070.md) moves the host to Kumihimo v0.7.0 (Tessera renamed) and adopts the compatible capture and scrollbar requested here.
+
 Date: 2026-11-05. Windows x86_64, MSVC 14.51.36231, Release, OpenUSD 26.08
 through the existing `lookdev` runtime; NVIDIA RTX A5000, Vulkan driver value
 2504261632, Vulkan SDK 1.4.350.0. Native presentation scale was 1.

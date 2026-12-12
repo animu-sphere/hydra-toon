@@ -15,6 +15,15 @@ version has a record in [docs/releases/](docs/releases/README.md).
   The generated consumer probe includes shared channel names across sources/actors
   and nonidentity clock mappings.
 
+- The Tessera example host follows Tessera's rename to Kumihimo and its
+  v0.7.0 release: `adapters/kumihimo/`, `toon-kumihimo-host`, the
+  `kumihimo-usd` intent and `TOON_ENABLE_KUMIHIMO` replace the `tessera`
+  names, and `--kumihimo-shaders` replaces `--tessera-shaders`. Configure in
+  a fresh build directory. Button presses now carry over UI snapshots, so
+  telemetry stays live while one is held, and the Inspector gains a
+  draggable, keyboard-operable scrollbar. Renderer report 124 records the pin
+  and checks.
+
 - `toon-tessera-host` consumes Tessera v0.6.0 and adds a resizable, scrollable
   Inspector, shared-column statistics and an overlaid camera toolbar through
   public C++ composition. The renderer follows the scene pane's extent/aspect;

@@ -119,31 +119,34 @@ function(toon_configure_webgpu_dependencies)
     "${dxc_SOURCE_DIR}/LICENCE-MIT.txt" PARENT_SCOPE)
 endfunction()
 
-# Tessera for the Tessera host (GPU handoff policy §9, HOST-Q3): its
-# repository at a pinned commit, embedded with only its optional Vulkan
-# module, linked as tessera::vulkan. The commit is the one that gives
-# bind_image its per-binding ImageAlpha (HOST-Q2); a pin moves only with a
-# report that reruns the host's smoke. Tessera checks its own slangc version
-# and is passed the one this project found. FETCHCONTENT_SOURCE_DIR_TESSERA
-# may name a checkout of the same commit.
-function(toon_configure_tessera_dependencies)
+# Kumihimo (formerly Tessera) for the Kumihimo host (GPU handoff policy §9,
+# HOST-Q3): its repository at a pinned commit, embedded with only its optional
+# Vulkan module, linked as kumihimo::vulkan. Its tools, install rules, tests
+# and examples stay off. The commit is the v0.7.0 release; bind_image keeps
+# its per-binding ImageAlpha (HOST-Q2). A pin moves only with a report that
+# reruns the host's smoke. Kumihimo checks its own slangc version and is
+# passed the one this project found. FETCHCONTENT_SOURCE_DIR_KUMIHIMO may name
+# a checkout of the same commit.
+function(toon_configure_kumihimo_dependencies)
   if(NOT WIN32)
-    message(FATAL_ERROR "TOON_ENABLE_TESSERA builds a Win32 example host")
+    message(FATAL_ERROR "TOON_ENABLE_KUMIHIMO builds a Win32 example host")
   endif()
   if(NOT TOON_WITH_VULKAN)
-    message(FATAL_ERROR "TOON_ENABLE_TESSERA needs the Vulkan backend and slangc")
+    message(FATAL_ERROR "TOON_ENABLE_KUMIHIMO needs the Vulkan backend and slangc")
   endif()
   include(FetchContent)
-  set(TESSERA_BUILD_VULKAN ON CACHE BOOL "" FORCE)
-  set(TESSERA_BUILD_FONTS OFF CACHE BOOL "" FORCE)
-  set(TESSERA_BUILD_TESTING OFF CACHE BOOL "" FORCE)
-  set(TESSERA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-  set(TESSERA_SLANGC "${TOON_SLANGC_EXECUTABLE}" CACHE FILEPATH "" FORCE)
-  FetchContent_Declare(tessera
-    GIT_REPOSITORY https://github.com/animu-sphere/tessera.git
-    GIT_TAG f264eba5cbb0ff7920ba8441e7761030d9a6df92) # v0.6.0
-  FetchContent_MakeAvailable(tessera)
-  set(TOON_TESSERA_SHADERS "${tessera_BINARY_DIR}/backends/vulkan/shaders"
+  set(KUMIHIMO_BUILD_VULKAN ON CACHE BOOL "" FORCE)
+  set(KUMIHIMO_BUILD_FONTS OFF CACHE BOOL "" FORCE)
+  set(KUMIHIMO_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+  set(KUMIHIMO_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+  set(KUMIHIMO_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(KUMIHIMO_INSTALL OFF CACHE BOOL "" FORCE)
+  set(KUMIHIMO_SLANGC "${TOON_SLANGC_EXECUTABLE}" CACHE FILEPATH "" FORCE)
+  FetchContent_Declare(kumihimo
+    GIT_REPOSITORY https://github.com/animu-sphere/kumihimo.git
+    GIT_TAG 88c4419b6321faf46e0fe7212ba23887de6a6cbb) # v0.7.0
+  FetchContent_MakeAvailable(kumihimo)
+  set(TOON_KUMIHIMO_SHADERS "${kumihimo_BINARY_DIR}/backends/vulkan/shaders"
     PARENT_SCOPE)
 endfunction()
 

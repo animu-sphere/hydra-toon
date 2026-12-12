@@ -40,13 +40,13 @@ decisions were taken by the project on 2026-10-25 and shape the rest:
   product image, its view and a timeline-semaphore value to wait for, with
   every field §7 requires. No external memory, shared handle or second API
   is involved (§2–§6).
-- **Tessera is the first consumer.** Tessera's optional Vulkan module already
-  borrows a host device and samples a host `VkImageView` in
-  `SHADER_READ_ONLY_OPTIMAL` ([Tessera rendering](https://github.com/animu-sphere/tessera/blob/main/docs/architecture/rendering.md#implemented-vulkan-primitive-boundary)).
-  A host that draws an avatar and Tessera UI in one window is the shape a
-  Mimikuri application, one of Tessera's intended consumers, would take; its
+- **Tessera is the first consumer.** Tessera, renamed Kumihimo in its
+  v0.7.0, has an optional Vulkan module that borrows a host device and samples
+  a host `VkImageView` in `SHADER_READ_ONLY_OPTIMAL` ([Kumihimo rendering](https://github.com/animu-sphere/kumihimo/blob/main/docs/architecture/rendering.md#implemented-vulkan-primitive-boundary)).
+  A host that draws an avatar and Kumihimo UI in one window is the shape a
+  Mimikuri application, one of Kumihimo's intended consumers, would take; its
   own requirements are not yet available. A reference consumer in this repository
-  carries the exact acceptance; the Tessera host demonstrates it (§9).
+  carries the exact acceptance; the Kumihimo host demonstrates it (§9).
 - **Vulkan only.** The WebGPU backend keeps CPU readback; a WebGPU handoff,
   cross-process sharing and Hgi interop are later integrations built on the
   same logical contract (§12).
@@ -197,11 +197,12 @@ rather than through uncached system memory.
   product over the same background exactly, at 1x and 4x, through resize,
   several consumers, held slots and capture, with Vulkan validation and
   synchronization validation clean.
-- **Tessera host.** A Win32 example host draws an avatar through the
-  handoff and Tessera UI through `tessera::vulkan` into one swapchain image,
+- **Kumihimo host.** A Win32 example host draws an avatar through the
+  handoff and Kumihimo UI through `kumihimo::vulkan` into one swapchain image,
   binding the product with `bind_image` as a premultiplied image and
-  retiring it with Tessera's frames. It is an example in this repository
-  behind an opt-in intent with a pinned Tessera (HOST-Q2 and HOST-Q3, §11).
+  retiring it with Kumihimo's frames. It is an example in this repository
+  behind an opt-in intent with a pinned Kumihimo (HOST-Q2 and HOST-Q3, §11,
+  settled when the library was named Tessera).
 - **Not consumers here.** `hdToon` in `usdview` keeps CPU readback: the
   canonical `lookdev` runtime ships HgiGL only, so a zero-copy Hydra path is
   Vulkan-to-OpenGL interop, a later integration (§12). The standalone
@@ -213,8 +214,8 @@ Acceptance records, in renderer reports, the reference consumer's exact
 comparisons over the [RGBA fixtures](RENDER_OUTPUT_POLICY.md#6-evidence-boundary-and-additional-outputs),
 the resize/hold/several-consumer/capture/device-loss behaviours (device
 loss by a destroyed-and-recreated device, as forcing a real loss is not
-reproducible), validation output, the §8 measurements, and the Tessera
-host's frames inspected and compared with the reference consumer's.
+reproducible), validation output, the §8 measurements, and the Kumihimo
+(then Tessera) host's frames inspected and compared with the reference consumer's.
 
 ## 11. Open questions
 

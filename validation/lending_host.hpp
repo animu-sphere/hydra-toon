@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // A host that lends its Vulkan device (GPU handoff policy §2): it creates its
 // instance and device with Vulkan itself, from the published requirements,
-// for the lending test host, the measurement host and the Tessera host.
+// for the lending test host, the measurement host and the Kumihimo host.
 // Test and example code only.
 #pragma once
 

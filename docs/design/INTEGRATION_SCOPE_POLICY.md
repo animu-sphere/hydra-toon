@@ -128,7 +128,7 @@ is a reference for, and what is designed separately here, is
   evaluated-state contract. The runtime's evaluation Scene Index belongs
   upstream; this repository owns consuming and normalizing its data sources.
 - Host application orchestration and compositor internals. Prospective
-  Mimikuri and Tessera integrations consume renderer output; they do not move
+  Mimikuri and Kumihimo integrations consume renderer output; they do not move
   application ownership or avatar evaluation into the renderer core.
 - General-purpose USD rendering; that is `hydra-merlin`'s role.
 
