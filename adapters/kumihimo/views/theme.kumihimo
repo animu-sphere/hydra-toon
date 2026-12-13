@@ -1,0 +1,89 @@
+// The workspace's look: theme tokens and the named styles its elements take.
+// Titles, headings, tabs and buttons keep Kumihimo's placeholder face; names
+// of measurements and settings use Inter ("ui") and their values JetBrains
+// Mono ("mono"), both compiled into Kumihimo. The host registers the three
+// font names.
+
+token accent: color = #2F4A80
+token accent_hover: color = #3E5E9B
+token panel: color = #181C26
+token text: color = #E1E6F0
+token muted: color = #9BA8BE
+token edge: color = #3E485A
+
+style Workspace {
+    font: placeholder
+    font_size: 13
+    color: token(text)
+    overflow: clip
+}
+
+style InspectorPane {
+    background: token(panel)
+}
+
+style Inspector {
+    padding: 12
+    gap: 10
+}
+
+style Title {
+    font_size: 18
+    color: #FFFFFF
+}
+
+style Muted {
+    color: token(muted)
+}
+
+style Attribute {
+    font: ui
+    color: token(muted)
+}
+
+style Value {
+    font: mono
+}
+
+style Sections {
+    gap: 4
+    part header {
+        padding: 4 6
+        background: #222838
+        corner_radius: 4
+        hover { background: #2A3246 }
+    }
+    part marker { font: mono  color: #A0BEF0 }
+    part label { color: #A0BEF0 }
+    part panel { padding: 8 0 4 0 }
+}
+
+style Section {
+    gap: 8
+}
+
+// Settings: their names in the label face, their values monospaced.
+style Setting {
+    font: ui
+    part value { font: mono }
+    part marker { font: mono }
+}
+
+style Button {
+    padding: 6 10
+    border: 1
+    border_color: #5A78B4
+    corner_radius: 4
+    background: token(accent)
+    hover { background: token(accent_hover) }
+    active { background: #203664 }
+    focus { border_color: #E1EBFF }
+}
+
+style Toolbar {
+    margin: 8
+    padding: 4
+    gap: 4
+    background: rgba(0.094, 0.11, 0.149, 0.9)
+    corner_radius: 6
+}

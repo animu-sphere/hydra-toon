@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The Tessera host's smoke comparison (GPU handoff policy §10): a presented
+// The Kumihimo host's smoke comparison (GPU handoff policy §10): a presented
 // swapchain image against the CPU composite of the same frame's product,
 // source-over in linear light onto the host's clear colour and encoded as
 // the sRGB swapchain encodes it. Only the scene region outside its toolbar
@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace toon_tessera {
+namespace toon_kumihimo {
 
 // Pixels [x0, x1) x [y0, y1).
 struct PixelRect {
@@ -45,4 +45,4 @@ struct Comparison {
 void WritePpm(const std::string& path, const std::vector<std::uint8_t>& presented,
     std::uint32_t width, std::uint32_t height, bool bgra);
 
-} // namespace toon_tessera
+} // namespace toon_kumihimo

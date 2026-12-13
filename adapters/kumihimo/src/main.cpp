@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// The Tessera host of GPU handoff policy §9: a Win32 window whose swapchain
-// image shows an avatar drawn through the GPU handoff and Tessera UI drawn
-// through tessera::vulkan, in one render pass. The host lends its device to
-// the renderer, binds each handed-off slot to Tessera as a premultiplied
+// The Kumihimo host of GPU handoff policy §9: a Win32 window whose swapchain
+// image shows an avatar drawn through the GPU handoff and Kumihimo UI drawn
+// through kumihimo::vulkan, in one render pass. The host lends its device to
+// the renderer, binds each handed-off slot to Kumihimo as a premultiplied
 // image, waits for the handoff's timeline value at the fragment stage, and
 // releases the slot with its own timeline value. A readback mode draws the
 // same frames from ColorProducts uploaded to a host image. --smoke checks the
@@ -16,7 +16,7 @@
 
 #include <pxr/usd/usd/stage.h>
 
-#include <tessera/vulkan/renderer.hpp>
+#include <kumihimo/vulkan/renderer.hpp>
 
 #include <toon/vulkan_handoff.hpp>
 
@@ -51,9 +51,8 @@ namespace {
 using toon_lending::Require;
 
 constexpr int kSkip = 77;
-// The clear colour behind the avatar, linear RGB; the renderer's own
-// background is transparent, so its product is the foreground alone.
-constexpr Toon::Float3 kBackground{0.05F, 0.10F, 0.15F};
+// The renderer's own background is transparent, so its product is the
+// foreground alone; the Inspector's background colour is the clear behind it.
 
 void Check(VkResult result, const char* operation) {
   if (result != VK_SUCCESS) {
@@ -62,7 +61,7 @@ void Check(VkResult result, const char* operation) {
   }
 }
 
-void Check(const std::vector<tessera::Diagnostic>& diagnostics, const char* operation) {
+void Check(const std::vector<kumihimo::Diagnostic>& diagnostics, const char* operation) {
   if (diagnostics.empty()) return;
   for (const auto& d : diagnostics) {
     std::cerr << d.code << " at '" << d.path << "': " << d.message << '\n';
@@ -72,7 +71,7 @@ void Check(const std::vector<tessera::Diagnostic>& diagnostics, const char* oper
 
 struct Arguments {
   std::string shaders;
-  std::string tessera_shaders;
+  std::string kumihimo_shaders;
   std::string stage;
   std::uint32_t samples = 4;
   std::uint32_t width = 1280;
@@ -82,6 +81,8 @@ struct Arguments {
   std::string measure;  // Output JSON of a scripted measurement run.
   std::uint32_t frames = 240;
   std::uint32_t warmup = 60;
+  // A folder of .kumihimo views to compose instead of the embedded ones.
+  std::string views;
 };
 
 Arguments Parse(int argc, char** argv) {
@@ -94,7 +95,7 @@ Arguments Parse(int argc, char** argv) {
     };
     const auto number = [&] { return static_cast<std::uint32_t>(std::stoul(value())); };
     if (argument == "--shaders") arguments.shaders = value();
-    else if (argument == "--tessera-shaders") arguments.tessera_shaders = value();
+    else if (argument == "--kumihimo-shaders") arguments.kumihimo_shaders = value();
     else if (argument == "--stage") arguments.stage = value();
     else if (argument == "--samples") arguments.samples = number();
     else if (argument == "--width") arguments.width = number();
@@ -104,12 +105,14 @@ Arguments Parse(int argc, char** argv) {
     else if (argument == "--measure") arguments.measure = value();
     else if (argument == "--frames") arguments.frames = number();
     else if (argument == "--warmup") arguments.warmup = number();
+    else if (argument == "--views") arguments.views = value();
     else Require(false, "unknown argument " + argument);
   }
-  Require(!arguments.shaders.empty() && !arguments.tessera_shaders.empty() &&
+  Require(!arguments.shaders.empty() && !arguments.kumihimo_shaders.empty() &&
               !arguments.stage.empty(),
-      "usage: toon-tessera-host --shaders DIR --tessera-shaders DIR --stage FILE "
-      "[--samples N] [--width W] [--height H] [--readback] [--smoke DIR | "
+      "usage: toon-kumihimo-host --shaders DIR --kumihimo-shaders DIR --stage FILE "
+      "[--samples N] [--width W] [--height H] [--readback] "
+      "[--views DIR] [--smoke DIR | "
       "--measure FILE [--frames N] [--warmup N]]");
   Require(arguments.smoke.empty() || arguments.measure.empty(),
       "--smoke and --measure are separate runs");
@@ -130,7 +133,7 @@ std::vector<std::uint32_t> ReadSpirv(const std::filesystem::path& path) {
 }
 
 // Largest float logical length whose ceil(length * scale) equals the
-// physical extent, as Tessera computes it.
+// physical extent, as Kumihimo computes it.
 float LogicalLength(std::uint32_t pixels, float scale) {
   float value = static_cast<float>(static_cast<double>(pixels) / scale);
   while (std::ceil(static_cast<double>(value) * scale) > pixels) {
@@ -198,6 +201,22 @@ struct Upload {
   bool initialized = false;
 };
 
+// A page of the frame's glyph atlas: white RGB with coverage in alpha,
+// rewritten each frame once WaitFrame has retired the last one that drew it.
+struct AtlasPage {
+  VkImage image = VK_NULL_HANDLE;
+  VkImageView view = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VkBuffer staging = VK_NULL_HANDLE;
+  VkDeviceMemory staging_memory = VK_NULL_HANDLE;
+  void* mapped = nullptr;
+  std::uint32_t size = 0;
+  bool initialized = false;
+};
+
+// Atlas page handles, far from the slots' and the upload's.
+constexpr std::uint64_t kAtlasHandles = 1ULL << 32;
+
 // A captured swapchain image, read back for the smoke.
 struct Readback {
   VkBuffer buffer = VK_NULL_HANDLE;
@@ -208,8 +227,10 @@ struct Readback {
 
 class App {
 public:
-  explicit App(const Arguments& arguments) : arguments_(arguments) {
+  explicit App(const Arguments& arguments)
+      : arguments_(arguments), panel_(arguments.samples, arguments.views) {
     handoff_ = !arguments.readback;
+    samples_ = arguments.samples;
   }
 
   // Separate from construction, so the destructor also cleans up after a
@@ -227,22 +248,26 @@ public:
       return;
     }
     vkDeviceWaitIdle(device_);
-    if (tessera_) {
-      tessera_->retire(tessera_frame_);
+    if (kumihimo_) {
+      kumihimo_->retire(kumihimo_frame_);
       for (const auto& [key, handle] : slot_handles_) {
-        (void)tessera_->unbind_image({handle.handle});
+        (void)kumihimo_->unbind_image({handle.handle});
       }
-      if (upload_.handle != 0) (void)tessera_->unbind_image({upload_.handle});
-      tessera_.reset();
+      if (upload_.handle != 0) (void)kumihimo_->unbind_image({upload_.handle});
+      for (std::size_t page = 0; page < atlas_.size(); ++page)
+        (void)kumihimo_->unbind_image({kAtlasHandles + page});
+      kumihimo_.reset();
     }
     // The handoff renderer's teardown waits for release values not yet
     // reached, so it goes before the host's timeline semaphore.
     renderer_.reset();
     DestroyUpload();
+    DestroyAtlas();
     DestroyReadback();
     DestroySwapchain();
     if (pass_) vkDestroyRenderPass(device_, pass_, nullptr);
     if (sampler_) vkDestroySampler(device_, sampler_, nullptr);
+    if (atlas_sampler_) vkDestroySampler(device_, atlas_sampler_, nullptr);
     for (const VkSemaphore semaphore : finished_) vkDestroySemaphore(device_, semaphore, nullptr);
     if (acquired_) vkDestroySemaphore(device_, acquired_, nullptr);
     if (timeline_) vkDestroySemaphore(device_, timeline_, nullptr);
@@ -269,7 +294,7 @@ public:
 
   LRESULT Message(UINT message, WPARAM wparam, LPARAM lparam) try {
     const auto point = [&] {
-      return tessera::Point{(static_cast<float>(GET_X_LPARAM(lparam)) + 0.5F) / scale_,
+      return kumihimo::Point{(static_cast<float>(GET_X_LPARAM(lparam)) + 0.5F) / scale_,
           (static_cast<float>(GET_Y_LPARAM(lparam)) + 0.5F) / scale_};
     };
     switch (message) {
@@ -294,44 +319,44 @@ public:
       else if (wparam == 'F' && camera_)
         camera_->Reset();
       else if (wparam == VK_ESCAPE) {
-        if (panel_.resizing()) {
-          DispatchUi(tessera::PointerCancel{{1}});
+        if (panel_.resizing() || panel_.scrolling()) {
+          DispatchUi(kumihimo::PointerCancel{{1}});
           ReleaseCapture();
         } else
           closed_ = true;
       } else if (wparam == VK_TAB) {
         if (GetKeyState(VK_SHIFT) < 0)
-          DispatchUi(tessera::FocusPrevious{});
+          DispatchUi(kumihimo::FocusPrevious{});
         else
-          DispatchUi(tessera::FocusNext{});
+          DispatchUi(kumihimo::FocusNext{});
       } else if (wparam == VK_RETURN && (lparam & (1LL << 30)) == 0) {
-        DispatchUi(tessera::Activate{});
+        DispatchUi(kumihimo::Activate{});
       } else if (wparam == VK_LEFT)
-        DispatchUi(tessera::Navigate{tessera::Direction::left});
+        DispatchUi(kumihimo::Navigate{kumihimo::Direction::left});
       else if (wparam == VK_RIGHT)
-        DispatchUi(tessera::Navigate{tessera::Direction::right});
+        DispatchUi(kumihimo::Navigate{kumihimo::Direction::right});
       else if (wparam == VK_UP)
-        DispatchUi(tessera::Navigate{tessera::Direction::up});
+        DispatchUi(kumihimo::Navigate{kumihimo::Direction::up});
       else if (wparam == VK_DOWN)
-        DispatchUi(tessera::Navigate{tessera::Direction::down});
+        DispatchUi(kumihimo::Navigate{kumihimo::Direction::down});
       else if (wparam == VK_HOME)
-        DispatchUi(tessera::KeyDown{tessera::Key::home});
+        DispatchUi(kumihimo::KeyDown{kumihimo::Key::home});
       else if (wparam == VK_END)
-        DispatchUi(tessera::KeyDown{tessera::Key::end});
+        DispatchUi(kumihimo::KeyDown{kumihimo::Key::end});
       return 0;
     case WM_LBUTTONDOWN:
-      DispatchUi(tessera::PointerDown{{1}, point()});
+      DispatchUi(kumihimo::PointerDown{{1}, point()});
       SetCapture(window_);
       return 0;
     case WM_LBUTTONUP: {
-      DispatchUi(tessera::PointerUp{{1}, point()}, true);
+      DispatchUi(kumihimo::PointerUp{{1}, point()}, true);
       if (GetCapture() == window_)
         ReleaseCapture();
       return 0;
     }
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:
-      if (!panel_.IsScenePoint(point()) || panel_.resizing())
+      if (!panel_.IsScenePoint(point()) || panel_.resizing() || panel_.scrolling())
         return 0;
       dragging_ = true;
       panning_ = message == WM_MBUTTONDOWN;
@@ -359,35 +384,35 @@ public:
           camera_->Orbit(dx, dy);
         drag_ = now;
       } else
-        DispatchUi(tessera::PointerMove{{1}, point()});
+        DispatchUi(kumihimo::PointerMove{{1}, point()});
       return 0;
     case WM_MOUSELEAVE:
       if (GetCapture() != window_)
-        DispatchUi(tessera::PointerCancel{{1}});
+        DispatchUi(kumihimo::PointerCancel{{1}});
       return 0;
     case WM_MOUSEWHEEL: {
       POINT client{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       ScreenToClient(window_, &client);
-      const tessera::Point position{(static_cast<float>(client.x) + 0.5F) / scale_,
+      const kumihimo::Point position{(static_cast<float>(client.x) + 0.5F) / scale_,
           (static_cast<float>(client.y) + 0.5F) / scale_};
       const float steps = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
       if (camera_ && panel_.IsScenePoint(position))
         camera_->Dolly(steps);
       else
-        DispatchUi(tessera::Scroll{position, {0, -steps * 40.0F}});
+        DispatchUi(kumihimo::Scroll{position, {0, -steps * 40.0F}});
       return 0;
     }
     case WM_CAPTURECHANGED:
     case WM_KILLFOCUS:
       dragging_ = false;
-      DispatchUi(tessera::PointerCancel{{1}});
+      DispatchUi(kumihimo::PointerCancel{{1}});
       return 0;
     case WM_SETCURSOR:
       if (LOWORD(lparam) == HTCLIENT) {
         POINT client{};
         GetCursorPos(&client);
         ScreenToClient(window_, &client);
-        const tessera::Point position{static_cast<float>(client.x) / scale_,
+        const kumihimo::Point position{static_cast<float>(client.x) / scale_,
             static_cast<float>(client.y) / scale_};
         const bool resize = panel_.resizing() || panel_.HitsSplitter(position);
         SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(resize ? 32644 : 32512)));
@@ -407,24 +432,24 @@ public:
 private:
   template <class T>
   void DispatchUi(T data, bool click = false) {
-    const tessera::InputEvent event{std::chrono::microseconds(Toon::SteadyNanoseconds() / 1000),
+    const kumihimo::InputEvent event{std::chrono::microseconds(Toon::SteadyNanoseconds() / 1000),
         std::move(data)};
     for (const auto action : panel_.Dispatch(event)) {
       switch (action) {
-      case toon_tessera::PanelAction::SwitchPath:
+      case toon_kumihimo::PanelAction::SwitchPath:
         handoff_ = !handoff_;
         if (click)
           ++switch_clicks_;
         break;
-      case toon_tessera::PanelAction::ResetCamera:
+      case toon_kumihimo::PanelAction::ResetCamera:
         if (camera_)
           camera_->Reset();
         break;
-      case toon_tessera::PanelAction::ZoomIn:
+      case toon_kumihimo::PanelAction::ZoomIn:
         if (camera_)
           camera_->Dolly(1);
         break;
-      case toon_tessera::PanelAction::ZoomOut:
+      case toon_kumihimo::PanelAction::ZoomOut:
         if (camera_)
           camera_->Dolly(-1);
         break;
@@ -432,7 +457,7 @@ private:
     }
   }
 
-  toon_tessera::PixelRect Pixels(tessera::Rect rect) const {
+  toon_kumihimo::PixelRect Pixels(kumihimo::Rect rect) const {
     const auto pixel = [&](float logical, std::uint32_t limit) {
       return static_cast<std::uint32_t>(std::clamp(
           std::round(static_cast<double>(logical) * scale_), 0.0, static_cast<double>(limit)));
@@ -456,11 +481,11 @@ private:
     type.lpfnWndProc = WindowProc;
     type.hInstance = instance;
     type.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW
-    type.lpszClassName = L"toon-tessera-host";
+    type.lpszClassName = L"toon-kumihimo-host";
     RegisterClassW(&type);
     RECT rect{0, 0, static_cast<LONG>(arguments_.width), static_cast<LONG>(arguments_.height)};
     const DWORD style = WS_OVERLAPPEDWINDOW;
-    window_ = CreateWindowExW(0, type.lpszClassName, L"hydra-toon on Tessera", style,
+    window_ = CreateWindowExW(0, type.lpszClassName, L"hydra-toon on Kumihimo", style,
         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, nullptr, nullptr,
         instance, this);
     Require(window_ != nullptr, "CreateWindowExW failed");
@@ -524,6 +549,9 @@ private:
     sampler.addressModeU = sampler.addressModeV = sampler.addressModeW =
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     Check(vkCreateSampler(device_, &sampler, nullptr, &sampler_), "vkCreateSampler");
+    // Glyph atlas pages are sampled linearly, as Kumihimo's atlas requires.
+    sampler.magFilter = sampler.minFilter = VK_FILTER_LINEAR;
+    Check(vkCreateSampler(device_, &sampler, nullptr, &atlas_sampler_), "vkCreateSampler");
     CreateSwapchain();
   }
 
@@ -531,38 +559,58 @@ private:
     const auto stage = UsdStage::Open(arguments_.stage);
     Require(stage != nullptr, "cannot open " + arguments_.stage);
     scene_ = std::make_unique<toon_stage::Scene>(stage);
+    panel_state_.scene = std::filesystem::path(arguments_.stage).filename().string();
     const Toon::FrameSnapshot snapshot = scene_->Sync();
     camera_ = std::make_unique<Toon::viewport::OrbitCamera>(scene_->up);
     camera_->Frame(Toon::viewport::SceneBounds(snapshot));
     draws_ = Toon::ExtractDrawList(snapshot);
   }
 
-  void CreateRenderers() {
+  // The scene renderer at `samples_`. The handoff renderer has no sample
+  // count of its own to change, so an MSAA change creates it again.
+  void CreateSceneRenderer() {
     Toon::FrameStatus status = Toon::FrameStatus::Fail;
     std::string error;
     renderer_ = Toon::CreateHandoffRenderer(host_->Lend(),
-        Toon::SceneShadersIn(arguments_.shaders), status, error,
-        {arguments_.samples});
+        Toon::SceneShadersIn(arguments_.shaders), status, error, {samples_});
     Require(renderer_ != nullptr, error);
     Require(renderer_->SetBackground({Toon::BackgroundMode::Transparent, {}}, error), error);
+  }
 
-    const std::filesystem::path directory = arguments_.tessera_shaders;
-    tessera_vertex_ = ReadSpirv(directory / "primitive.vertex.spv");
-    tessera_fragment_ = ReadSpirv(directory / "primitive.fragment.spv");
-    tessera_image_ = ReadSpirv(directory / "primitive.image.spv");
-    tessera_batch_ = ReadSpirv(directory / "primitive.batch.spv");
-    tessera::VulkanContext context;
+  // After WaitFrame: the old renderer's slots leave Kumihimo before their
+  // views go, and its teardown waits for the host's release values.
+  void RecreateSceneRenderer(std::uint32_t samples) {
+    for (const auto& [key, slot] : slot_handles_) {
+      Check(kumihimo_->unbind_image({slot.handle}), "unbind old slot");
+    }
+    slot_handles_.clear();
+    handoff_width_ = handoff_height_ = 0;
+    renderer_.reset();
+    samples_ = samples;
+    CreateSceneRenderer();
+  }
+
+  void CreateRenderers() {
+    CreateSceneRenderer();
+
+    const std::filesystem::path directory = arguments_.kumihimo_shaders;
+    kumihimo_vertex_ = ReadSpirv(directory / "primitive.vertex.spv");
+    kumihimo_fragment_ = ReadSpirv(directory / "primitive.fragment.spv");
+    kumihimo_image_ = ReadSpirv(directory / "primitive.image.spv");
+    kumihimo_batch_ = ReadSpirv(directory / "primitive.batch.spv");
+    kumihimo::VulkanContext context;
     context.physical_device = physical_;
     context.device = device_;
     context.render_pass = pass_;
     context.format = format_;
-    context.vertex_spirv = tessera_vertex_;
-    context.fragment_spirv = tessera_fragment_;
-    context.image_spirv = tessera_image_;
-    context.batch_vertex_spirv = tessera_batch_;
-    context.max_images = 32;
+    context.vertex_spirv = kumihimo_vertex_;
+    context.fragment_spirv = kumihimo_fragment_;
+    context.image_spirv = kumihimo_image_;
+    context.batch_vertex_spirv = kumihimo_batch_;
+    // Ring slots, the readback upload and up to 16 glyph atlas pages.
+    context.max_images = 48;
     context.placeholder_text = true;
-    tessera_ = std::make_unique<tessera::VulkanRenderer>(context);
+    kumihimo_ = std::make_unique<kumihimo::VulkanRenderer>(context);
   }
 
   void CreateSwapchain() {
@@ -758,10 +806,10 @@ private:
     upload_ = {};
   }
 
-  // After WaitFrame: the old image's last Tessera frame has been retired.
+  // After WaitFrame: the old image's last Kumihimo frame has been retired.
   void EnsureUpload(std::uint32_t width, std::uint32_t height) {
     if (upload_.image && upload_.width == width && upload_.height == height) return;
-    if (upload_.handle != 0) Check(tessera_->unbind_image({upload_.handle}), "unbind upload");
+    if (upload_.handle != 0) Check(kumihimo_->unbind_image({upload_.handle}), "unbind upload");
     DestroyUpload();
     upload_.width = width;
     upload_.height = height;
@@ -793,8 +841,8 @@ private:
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
         upload_.staging, upload_.staging_memory, upload_.mapped);
     upload_.handle = next_handle_++;
-    Check(tessera_->bind_image({upload_.handle}, upload_.view, sampler_,
-              tessera::ImageAlpha::premultiplied),
+    Check(kumihimo_->bind_image({upload_.handle}, upload_.view, sampler_,
+              kumihimo::ImageAlpha::premultiplied),
         "bind upload");
   }
 
@@ -828,6 +876,96 @@ private:
     vkCmdPipelineBarrier(commands_, VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
     upload_.initialized = true;
+  }
+
+  // --- The glyph atlas -------------------------------------------------------
+
+  void DestroyAtlas() {
+    for (auto& page : atlas_) {
+      if (page.view) vkDestroyImageView(device_, page.view, nullptr);
+      if (page.image) vkDestroyImage(device_, page.image, nullptr);
+      if (page.memory) vkFreeMemory(device_, page.memory, nullptr);
+      if (page.staging) vkDestroyBuffer(device_, page.staging, nullptr);
+      if (page.staging_memory) vkFreeMemory(device_, page.staging_memory, nullptr);
+    }
+    atlas_.clear();
+  }
+
+  // After WaitFrame: every page is free to rewrite. A page is created and
+  // bound the first time a frame needs it, at the atlas's fixed page size.
+  void RecordAtlas(const std::vector<kumihimo::GlyphAtlasPage>& pages) {
+    for (std::size_t index = 0; index < pages.size(); ++index) {
+      const auto& source = pages[index];
+      Require(source.image.value == kAtlasHandles + index, "unexpected glyph atlas page handle");
+      if (index == atlas_.size()) {
+        AtlasPage page;
+        page.size = source.size;
+        VkImageCreateInfo create{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        create.imageType = VK_IMAGE_TYPE_2D;
+        // Coverage is linear alpha, so the page is UNORM, never sRGB.
+        create.format = VK_FORMAT_R8G8B8A8_UNORM;
+        create.extent = {page.size, page.size, 1};
+        create.mipLevels = create.arrayLayers = 1;
+        create.samples = VK_SAMPLE_COUNT_1_BIT;
+        create.tiling = VK_IMAGE_TILING_OPTIMAL;
+        create.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        Check(vkCreateImage(device_, &create, nullptr, &page.image), "vkCreateImage");
+        VkMemoryRequirements requirements{};
+        vkGetImageMemoryRequirements(device_, page.image, &requirements);
+        VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocate.allocationSize = requirements.size;
+        allocate.memoryTypeIndex =
+            MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        Check(vkAllocateMemory(device_, &allocate, nullptr, &page.memory), "vkAllocateMemory");
+        Check(vkBindImageMemory(device_, page.image, page.memory, 0), "vkBindImageMemory");
+        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        view.image = page.image;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = create.format;
+        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        Check(vkCreateImageView(device_, &view, nullptr, &page.view), "vkCreateImageView");
+        CreateBuffer(static_cast<VkDeviceSize>(page.size) * page.size * 4,
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            page.staging, page.staging_memory, page.mapped);
+        atlas_.push_back(page);
+        Check(kumihimo_->bind_image({kAtlasHandles + index}, page.view, atlas_sampler_,
+                  kumihimo::ImageAlpha::straight),
+            "bind glyph atlas page");
+      }
+      AtlasPage& page = atlas_[index];
+      Require(page.size == source.size, "glyph atlas page size changed");
+      auto* destination = static_cast<std::uint8_t*>(page.mapped);
+      for (std::size_t texel = 0; texel < source.coverage.size(); ++texel) {
+        destination[texel * 4 + 0] = 255;
+        destination[texel * 4 + 1] = 255;
+        destination[texel * 4 + 2] = 255;
+        destination[texel * 4 + 3] = source.coverage[texel];
+      }
+      VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+      barrier.srcAccessMask = page.initialized ? VK_ACCESS_SHADER_READ_BIT : 0;
+      barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      barrier.oldLayout = page.initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                           : VK_IMAGE_LAYOUT_UNDEFINED;
+      barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      barrier.image = page.image;
+      barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      vkCmdPipelineBarrier(commands_, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+      VkBufferImageCopy copy{};
+      copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      copy.imageExtent = {page.size, page.size, 1};
+      vkCmdCopyBufferToImage(commands_, page.staging, page.image,
+          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+      barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+      barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      vkCmdPipelineBarrier(commands_, VK_PIPELINE_STAGE_TRANSFER_BIT,
+          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+      page.initialized = true;
+    }
   }
 
   // --- The smoke's swapchain readback ---------------------------------------
@@ -887,7 +1025,7 @@ private:
     return !closed_;
   }
 
-  // Waits for the host's previous frame, retires it in Tessera, and unbinds
+  // Waits for the host's previous frame, retires it in Kumihimo, and unbinds
   // handles of older ring generations, whose slots the renderer may destroy
   // once their releases are reached.
   void WaitFrame() {
@@ -895,10 +1033,10 @@ private:
     Check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX), "vkWaitForFences");
     Check(vkResetFences(device_, 1, &fence_), "vkResetFences");
     submitted_ = false;
-    tessera_->retire(tessera_frame_);
+    kumihimo_->retire(kumihimo_frame_);
     for (auto it = slot_handles_.begin(); it != slot_handles_.end();) {
       if (it->second.generation != generation_) {
-        Check(tessera_->unbind_image({it->second.handle}), "unbind old slot");
+        Check(kumihimo_->unbind_image({it->second.handle}), "unbind old slot");
         it = slot_handles_.erase(it);
       } else {
         ++it;
@@ -911,8 +1049,8 @@ private:
     auto found = slot_handles_.find(key);
     if (found != slot_handles_.end()) return found->second.handle;
     const std::uint64_t handle = next_handle_++;
-    Check(tessera_->bind_image({handle}, reinterpret_cast<VkImageView>(image.view), sampler_,
-              tessera::ImageAlpha::premultiplied),
+    Check(kumihimo_->bind_image({handle}, reinterpret_cast<VkImageView>(image.view), sampler_,
+              kumihimo::ImageAlpha::premultiplied),
         "bind handed-off slot");
     slot_handles_[key] = {handle, image.generation};
     return handle;
@@ -923,6 +1061,7 @@ private:
     double frame_ms = 0;
     double render_ms = 0;
     Toon::ColorProduct product;  // The frame's product, when captured.
+    Toon::Float3 background;     // The clear colour behind it, linear RGB.
     std::vector<std::uint8_t> presented;
   };
 
@@ -933,7 +1072,7 @@ private:
     const std::int64_t start = Toon::SteadyNanoseconds();
     if (resized_) RecreateSwapchain();
     if (swapchain_ == VK_NULL_HANDLE) return result;
-    const tessera::Size logical{
+    const kumihimo::Size logical{
         LogicalLength(extent_.width, scale_), LogicalLength(extent_.height, scale_)};
     panel_.Update(panel_state_, logical);
     scene_pixels_ = Pixels(panel_.viewport());
@@ -952,6 +1091,17 @@ private:
     if (acquired != VK_SUBOPTIMAL_KHR) Check(acquired, "vkAcquireNextImageKHR");
 
     draws_.view = camera_->View(static_cast<float>(width) / static_cast<float>(height));
+    // The Inspector's controls, applied as the native viewport applies its
+    // overlay's: per-frame values of the draw list.
+    const auto settings = panel_.settings();
+    if (settings.samples != samples_) RecreateSceneRenderer(settings.samples);
+    result.background = settings.background;
+    draws_.outlines = settings.outlines;
+    draws_.shadows = settings.shadows;
+    draws_.mmd_self_shadow = settings.mmd_self_shadow;
+    draws_.mmd_morph_tints = settings.mmd_morph_tints;
+    draws_.shadow_settings = settings.shadow_settings;
+    draws_.lighting = settings.lighting;
     std::string error;
     Toon::HandoffImage held;
     std::uint64_t handle = 0;
@@ -959,11 +1109,11 @@ private:
     const std::int64_t render_start = Toon::SteadyNanoseconds();
     if (handoff) {
       // A new extent starts a new ring generation, whose RenderHandoff may
-      // destroy the old slots: their Tessera handles go first. WaitFrame
+      // destroy the old slots: their Kumihimo handles go first. WaitFrame
       // retired every frame that drew them.
       if (width != handoff_width_ || height != handoff_height_) {
         for (const auto& [key, slot] : slot_handles_) {
-          Check(tessera_->unbind_image({slot.handle}), "unbind old slot");
+          Check(kumihimo_->unbind_image({slot.handle}), "unbind old slot");
         }
         slot_handles_.clear();
         handoff_width_ = width;
@@ -991,14 +1141,50 @@ private:
     panel_state_.samples = statistics.samples;
     panel_state_.generation = handoff ? generation_ : 0;
     panel_state_.readback_bytes = statistics.readback_bytes;
+    panel_state_.gpu_timing = statistics.gpu_timing;
     if (statistics.gpu_timing) panel_state_.gpu_ms = statistics.gpu_frame_ms;
+    panel_state_.device = statistics.device_name;
+    panel_state_.shadow_views = statistics.shadow_views;
+    panel_state_.shadow_unviewed = statistics.shadow_unviewed;
+    panel_state_.shadow_resolution = statistics.shadow_resolution;
+    panel_state_.shadow_layers = statistics.shadow_layers;
+    panel_state_.shadow_memory_bytes = statistics.shadow_memory_bytes;
+    panel_state_.meshes = draws_.draws.size();
+    panel_state_.lights = draws_.lights.size();
+    panel_state_.outline_draws = statistics.outline_draws;
+    panel_state_.shadow_caster_draws = statistics.shadow_caster_draws;
+    // A renderer created again for a new MSAA count starts its counts at zero.
+    const auto count = [](toon_kumihimo::UploadCount& count, std::uint64_t session) {
+      count.last = session >= count.session ? session - count.session : session;
+      count.session = session;
+    };
+    count(panel_state_.topology, statistics.topology_uploads);
+    count(panel_state_.points, statistics.point_uploads);
+    count(panel_state_.materials, statistics.material_writes);
+    count(panel_state_.textures, statistics.texture_uploads);
+    count(panel_state_.skins, statistics.skin_uploads);
+    count(panel_state_.poses, statistics.pose_writes);
+    count(panel_state_.morphs, statistics.morph_uploads);
+    count(panel_state_.morph_weights, statistics.morph_weight_writes);
+    panel_state_.frames_rendered = statistics.frames_rendered;
+    panel_state_.pipelines_created = statistics.pipelines_created;
+    const auto& ring = renderer_->handoff_statistics();
+    panel_state_.slots = ring.slots;
+    panel_state_.held = ring.held;
+    panel_state_.frames_handed_off = ring.frames_handed_off;
+    panel_state_.release_waits = ring.release_waits;
+    panel_state_.validation = host_->validation();
+    panel_state_.validation_messages = host_->messages().count;
+    // The Inspector's Inter and JetBrains Mono runs as images of atlas pages.
+    const auto glyphs = panel_.Prepare(scale_, {kAtlasHandles});
     Check(vkResetCommandBuffer(commands_, 0), "vkResetCommandBuffer");
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Check(vkBeginCommandBuffer(commands_, &begin), "vkBeginCommandBuffer");
     if (!handoff) RecordUpload(color_);
+    RecordAtlas(glyphs.pages);
     VkClearValue clear{};
-    clear.color = {{kBackground.x, kBackground.y, kBackground.z, 1.0F}};
+    clear.color = {{result.background.x, result.background.y, result.background.z, 1.0F}};
     VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     pass.renderPass = pass_;
     pass.framebuffer = framebuffers_[index];
@@ -1006,24 +1192,24 @@ private:
     pass.clearValueCount = 1;
     pass.pClearValues = &clear;
     vkCmdBeginRenderPass(commands_, &pass, VK_SUBPASS_CONTENTS_INLINE);
-    tessera_->set_target({commands_, extent_});
-    tessera::UiDrawList list;
+    kumihimo_->set_target({commands_, extent_});
+    kumihimo::UiDrawList list;
     // The avatar first, as it is: a premultiplied image over the clear colour.
-    const tessera::Rect scene_rect{
+    const kumihimo::Rect scene_rect{
         {static_cast<float>(scene_pixels_.x0) / scale_,
             static_cast<float>(scene_pixels_.y0) / scale_},
         {static_cast<float>(width) / scale_, static_cast<float>(height) / scale_}};
-    list.commands.push_back(tessera::DrawImage{scene_rect, {handle}});
-    const auto& ui = panel_.paint().commands;
+    list.commands.push_back(kumihimo::DrawImage{scene_rect, {handle}});
+    const auto& ui = glyphs.draw_list.commands;
     list.commands.insert(list.commands.end(), ui.begin(), ui.end());
-    Check(tessera_->submit({tessera_frame_ + 1, logical, scale_}, list), "Tessera submit");
-    ++tessera_frame_;
+    Check(kumihimo_->submit({kumihimo_frame_ + 1, logical, scale_}, list), "Kumihimo submit");
+    ++kumihimo_frame_;
     vkCmdEndRenderPass(commands_);
     if (capture) RecordCapture(images_[index]);
     Check(vkEndCommandBuffer(commands_), "vkEndCommandBuffer");
 
     // Waits: the swapchain image at colour output, and on the handoff path
-    // the frame's timeline value where Tessera samples it.
+    // the frame's timeline value where Kumihimo samples it.
     std::vector<VkSemaphore> waits{acquired_};
     std::vector<VkPipelineStageFlags> stages{VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
     std::vector<std::uint64_t> wait_values{0};
@@ -1115,23 +1301,23 @@ private:
       // Frames in flight settle before the captured frame.
       for (int i = 0; i < 4; ++i) (void)Drawn(false);
       FrameResult frame = Drawn(true);
-      const tessera::Rect bounds = panel_.bounds("toolbar");
+      const kumihimo::Rect bounds = panel_.bounds("toolbar");
       // The toolbar's pixels, one wider on each side for its edge coverage.
       const auto pixel = [&](float logical, std::uint32_t limit, float offset) {
         const double value = std::floor(static_cast<double>(logical) * scale_ + offset);
         return static_cast<std::uint32_t>(std::clamp(value, 0.0, static_cast<double>(limit)));
       };
-      toon_tessera::PixelRect excluded;
+      toon_kumihimo::PixelRect excluded;
       excluded.x0 = pixel(bounds.origin.x, extent_.width, -1);
       excluded.y0 = pixel(bounds.origin.y, extent_.height, -1);
       excluded.x1 = pixel(bounds.origin.x + bounds.size.width, extent_.width, 2);
       excluded.y1 = pixel(bounds.origin.y + bounds.size.height, extent_.height, 2);
       const bool bgra = format_ == VK_FORMAT_B8G8R8A8_SRGB;
-      const auto comparison = toon_tessera::CompareComposite(frame.presented, extent_.width,
-          extent_.height, bgra, frame.product, kBackground, scene_pixels_, excluded);
+      const auto comparison = toon_kumihimo::CompareComposite(frame.presented, extent_.width,
+          extent_.height, bgra, frame.product, frame.background, scene_pixels_, excluded);
       const std::string file = (std::filesystem::path(arguments_.smoke) /
           (std::to_string(++number) + "-" + name + ".ppm")).string();
-      toon_tessera::WritePpm(file, frame.presented, extent_.width, extent_.height, bgra);
+      toon_kumihimo::WritePpm(file, frame.presented, extent_.width, extent_.height, bgra);
       // One 8-bit step: the GPU blends in float and rounds its sRGB encode.
       const bool ok = comparison.max_difference <= 1 && comparison.pixels > 0;
       passed = passed && ok;
@@ -1199,6 +1385,22 @@ private:
     SendMessageW(window_, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA),
         MAKELPARAM(wheel.x, wheel.y));
 
+    // The Inspector's scrollbar thumb, dragged natively across a rendered
+    // frame, moves the Inspector and not the camera.
+    const float scrolled = panel_.inspector_scroll();
+    const POINT thumb = center("inspector-scrollbar-thumb");
+    SendMessageW(window_, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(thumb.x, thumb.y));
+    SendMessageW(window_, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(thumb.x, thumb.y + 12));
+    (void)Drawn(false);
+    SendMessageW(window_, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(thumb.x, thumb.y + 24));
+    SendMessageW(window_, WM_LBUTTONUP, 0, MAKELPARAM(thumb.x, thumb.y + 24));
+    Require(!panel_.scrolling() && panel_.inspector_scroll() > scrolled,
+        "native scrollbar drag did not scroll the inspector and release");
+    Require(camera_->View(1).view == initial_camera, "scrollbar drag leaked to the camera");
+    SendMessageW(window_, WM_MOUSEWHEEL, MAKEWPARAM(0, 10 * WHEEL_DELTA),
+        MAKELPARAM(wheel.x, wheel.y));
+    Require(panel_.inspector_scroll() == scrolled, "wheel did not return the inspector to its top");
+
     const auto sidebar = panel_.sidebar_size();
     const POINT separator = center("workspace-handle");
     SendMessageW(window_, WM_LBUTTONDOWN, MK_LBUTTON,
@@ -1222,6 +1424,19 @@ private:
     compare("readback");
     click_switch();
     compare("handoff-again");
+    // The MSAA radio recreates the handoff renderer at the chosen count, and
+    // the recreated renderer's frames still composite exactly.
+    const std::uint32_t initial_samples = samples_;
+    const char* other = initial_samples == 1 ? "msaa-option-x4" : "msaa-option-x1";
+    click(other);
+    (void)Drawn(false);
+    Require(samples_ != initial_samples && renderer_->statistics().samples == samples_,
+        "the MSAA option did not recreate the scene renderer");
+    compare("msaa-switched");
+    click(("msaa-option-x" + std::to_string(initial_samples)).c_str());
+    (void)Drawn(false);
+    Require(samples_ == initial_samples, "the MSAA option did not restore the sample count");
+    compare("msaa-restored");
     const POINT canceled = center("switch");
     const auto clicks = switch_clicks_;
     SendMessageW(window_, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(canceled.x, canceled.y));
@@ -1233,7 +1448,7 @@ private:
     const std::uint32_t validation = host_->messages().count;
     passed = passed && validation == 0 && host_->validation();
     std::ofstream out(std::filesystem::path(arguments_.smoke) / "smoke.json");
-    out << "{\n  \"tool\": \"toon-tessera-host\",\n  \"stage\": \"" << Escape(arguments_.stage)
+    out << "{\n  \"tool\": \"toon-kumihimo-host\",\n  \"stage\": \"" << Escape(arguments_.stage)
         << "\",\n  \"device\": \"" << Escape(renderer_->statistics().device_name)
         << "\",\n  \"format\": " << format_ << ",\n  \"scale\": " << scale_
         << ",\n  \"validation\": " << (host_->validation() ? "true" : "false")
@@ -1296,7 +1511,7 @@ private:
                 << " ms, gpu p50 " << gpu.Percentile(50) << " ms, " << bytes << " bytes\n";
     }
     std::ofstream out(arguments_.measure);
-    out << std::setprecision(6) << "{\n  \"tool\": \"toon-tessera-host\",\n"
+    out << std::setprecision(6) << "{\n  \"tool\": \"toon-kumihimo-host\",\n"
         << "  \"stage\": \"" << Escape(arguments_.stage) << "\",\n"
         << "  \"device\": \"" << Escape(renderer_->statistics().device_name) << "\",\n"
         << "  \"driver_version\": \"" << Escape(renderer_->statistics().driver_version)
@@ -1343,13 +1558,14 @@ private:
   bool panning_ = false;
   std::exception_ptr input_error_;
   POINT drag_{};
-  toon_tessera::PixelRect scene_pixels_;
+  toon_kumihimo::PixelRect scene_pixels_;
   std::uint64_t switch_clicks_ = 0;
 
   std::unique_ptr<toon_stage::Scene> scene_;
   std::unique_ptr<Toon::viewport::OrbitCamera> camera_;
   Toon::DrawList draws_;
   std::unique_ptr<Toon::HandoffRenderer> renderer_;
+  std::uint32_t samples_ = 4;  // What renderer_ was created with.
   Toon::ColorProduct color_;
   Toon::DepthProduct depth_;
   std::uint64_t generation_ = 0;
@@ -1357,17 +1573,19 @@ private:
   std::uint32_t handoff_height_ = 0;
   std::map<std::pair<std::uint64_t, std::uint32_t>, SlotHandle> slot_handles_;
 
-  std::vector<std::uint32_t> tessera_vertex_;
-  std::vector<std::uint32_t> tessera_fragment_;
-  std::vector<std::uint32_t> tessera_image_;
-  std::vector<std::uint32_t> tessera_batch_;
-  std::unique_ptr<tessera::VulkanRenderer> tessera_;
-  std::uint64_t tessera_frame_ = 0;
+  std::vector<std::uint32_t> kumihimo_vertex_;
+  std::vector<std::uint32_t> kumihimo_fragment_;
+  std::vector<std::uint32_t> kumihimo_image_;
+  std::vector<std::uint32_t> kumihimo_batch_;
+  std::unique_ptr<kumihimo::VulkanRenderer> kumihimo_;
+  std::uint64_t kumihimo_frame_ = 0;
   std::uint64_t next_handle_ = 1;
   Upload upload_;
+  std::vector<AtlasPage> atlas_;
+  VkSampler atlas_sampler_ = VK_NULL_HANDLE;
   Readback readback_;
-  toon_tessera::Panel panel_;
-  toon_tessera::PanelState panel_state_;
+  toon_kumihimo::Panel panel_;
+  toon_kumihimo::PanelState panel_state_;
 };
 
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {

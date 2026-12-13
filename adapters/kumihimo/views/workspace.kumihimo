@@ -1,0 +1,299 @@
+// The Kumihimo host's workspace: an Inspector beside the scene, following the
+// native viewport's Telemetry window section by section. The panel
+// (src/panel.cpp) supplies every name below; theme.kumihimo styles it.
+
+import "theme.kumihimo"
+
+view Workspace {
+    input scene: string
+    input device: string
+    input mode: string
+    input path: string
+    input summary: string
+    input frame_rows: list<record>
+    input shadow_rows: list<record>
+    input draw_rows: list<record>
+    input upload_rows: list<record>
+    input session_rows: list<record>
+    input frame_series: data
+    input min_inspector: float
+    input min_scene: float
+    input handle: float
+    input scrollbar_hovered: bool
+    input scrollbar_focused: bool
+    binding sidebar: float
+    binding rendering_open: bool
+    binding background_section_open: bool
+    binding shadows_open: bool
+    binding lighting_open: bool
+    binding frame_open: bool
+    binding draws_open: bool
+    binding uploads_open: bool
+    binding session_open: bool
+    binding msaa: string
+    binding outlines: bool
+    binding shadows: bool
+    binding mmd_self_shadow: bool
+    binding mmd_morph_tints: bool
+    binding background: color
+    binding background_open: bool
+    binding shadow_resolution: string
+    binding depth_bias: float
+    binding normal_bias: float
+    binding filter_radius: float
+    binding scene_lights: bool
+    binding key_x: float
+    binding key_y: float
+    binding key_z: float
+    binding key_x_draft: text_edit
+    binding key_y_draft: text_edit
+    binding key_z_draft: text_edit
+    binding direct_strength: float
+    binding ambient_strength: float
+    binding material_view: string
+    binding material_view_open: bool
+    command toon.switch_path
+    command toon.reset_camera
+    command toon.zoom_in
+    command toon.zoom_out
+    command toon.reset_shadows
+    command toon.reset_lighting
+    command toon.scroll
+    HorizontalSplitPane {
+        id: "workspace"
+        style: Workspace
+        label: "Resize inspector"
+        size: bind(sidebar)
+        min_first: min_inspector
+        min_second: min_scene
+        handle_size: handle
+        Row {
+            id: "inspector-pane"
+            style: InspectorPane
+            ScrollView {
+                id: "inspector"
+                style: Inspector
+                width: 0
+                height: 100%
+                grow: 1
+                Text { style: Title  text: "HYDRA TOON" }
+                Text { style: Muted  text: "Lookdev viewport" }
+                Grid {
+                    id: "identity"
+                    columns: auto 1fr
+                    auto_rows: auto
+                    column_gap: 12
+                    row_gap: 4
+                    Text { style: Attribute  text: "Scene" }
+                    Text { id: "scene-name"  style: Value  text: scene }
+                    Text { style: Attribute  text: "Device" }
+                    Text { style: Value  text: device }
+                    Text { style: Attribute  text: "Target" }
+                    Text { style: Value  text: mode }
+                    Text { style: Attribute  text: "Frame" }
+                    Text { id: "summary"  style: Value  text: summary }
+                }
+                Row {
+                    gap: 8
+                    Button { id: "switch"  style: Button  label: "Switch path"  on activate: toon.switch_path }
+                    Text { id: "path"  text: path }
+                }
+                Accordion {
+                    id: "sections"
+                    style: Sections
+                    Section {
+                        key: "rendering"
+                        label: "Rendering"
+                        expanded: bind(rendering_open)
+                        Column {
+                            style: Section
+                            RadioGroup {
+                                id: "msaa"
+                                style: Setting
+                                label: "MSAA"
+                                selected: bind(msaa)
+                                orientation: horizontal
+                                Option { key: "x1"  label: "1x" }
+                                Option { key: "x2"  label: "2x" }
+                                Option { key: "x4"  label: "4x" }
+                                Option { key: "x8"  label: "8x" }
+                            }
+                            Checkbox { id: "outlines"  style: Setting  label: "Outlines"  checked: bind(outlines) }
+                            Checkbox { id: "shadows"  style: Setting  label: "Shadows"  checked: bind(shadows) }
+                            Checkbox { id: "mmd-self-shadow"  style: Setting  label: "MMD self-shadow"  checked: bind(mmd_self_shadow) }
+                            Checkbox { id: "mmd-morph-tints"  style: Setting  label: "MMD morph tints"  checked: bind(mmd_morph_tints) }
+                        }
+                    }
+                    Section {
+                        key: "background"
+                        label: "Background"
+                        expanded: bind(background_section_open)
+                        Column {
+                            style: Section
+                            ColorPicker { id: "background"  style: Setting  label: "Colour"  value: bind(background)  open: bind(background_open) }
+                        }
+                    }
+                    Section {
+                        key: "shadows"
+                        label: "Shadow views"
+                        expanded: bind(shadows_open)
+                        Column {
+                            style: Section
+                            Grid {
+                                columns: auto 1fr
+                                auto_rows: auto
+                                column_gap: 12
+                                row_gap: 4
+                                for row in shadow_rows {
+                                    Text { key: row.key + "-name"  style: Attribute  text: row.name }
+                                    Text { key: row.key + "-value"  style: Value  text: row.value }
+                                }
+                            }
+                            RadioGroup {
+                                id: "shadow-resolution"
+                                style: Setting
+                                label: "Resolution"
+                                selected: bind(shadow_resolution)
+                                orientation: horizontal
+                                Option { key: "r512"  label: "512" }
+                                Option { key: "r1024"  label: "1K" }
+                                Option { key: "r2048"  label: "2K" }
+                                Option { key: "r4096"  label: "4K" }
+                            }
+                            Slider { id: "depth-bias"  style: Setting  label: "Depth bias (texels)"  value: bind(depth_bias)  min: 0  max: 8  step: 0.25 }
+                            Slider { id: "normal-bias"  style: Setting  label: "Normal bias (texels)"  value: bind(normal_bias)  min: 0  max: 8  step: 0.25 }
+                            Slider { id: "filter-radius"  style: Setting  label: "Filter radius (texels)"  value: bind(filter_radius)  min: 0  max: 4  step: 0.25 }
+                            Button { id: "reset-shadows"  style: Button  label: "Reset shadow settings"  on activate: toon.reset_shadows }
+                        }
+                    }
+                    Section {
+                        key: "lighting"
+                        label: "Lighting and material"
+                        expanded: bind(lighting_open)
+                        Column {
+                            style: Section
+                            Checkbox { id: "scene-lights"  style: Setting  label: "Use scene lights"  checked: bind(scene_lights) }
+                            VectorInput {
+                                id: "key-direction"
+                                style: Setting
+                                font: mono
+                                label: "Key direction"
+                                min: -1
+                                max: 1
+                                step: 0.05
+                                Component { key: "x"  label: "X"  draft: bind(key_x_draft)  value: bind(key_x) }
+                                Component { key: "y"  label: "Y"  draft: bind(key_y_draft)  value: bind(key_y) }
+                                Component { key: "z"  label: "Z"  draft: bind(key_z_draft)  value: bind(key_z) }
+                            }
+                            Slider { id: "direct-strength"  style: Setting  label: "Direct strength"  value: bind(direct_strength)  min: 0  max: 4  step: 0.25 }
+                            Slider { id: "ambient-strength"  style: Setting  label: "Ambient strength"  value: bind(ambient_strength)  min: 0  max: 4  step: 0.25 }
+                            Dropdown {
+                                id: "material-view"
+                                style: Setting
+                                label: "Material view"
+                                selected: bind(material_view)
+                                open: bind(material_view_open)
+                                Option { key: "surface"  label: "Surface" }
+                                Option { key: "base_color"  label: "Base colour" }
+                                Option { key: "normal"  label: "Normals" }
+                                Option { key: "direct"  label: "Direct light" }
+                                Option { key: "ambient"  label: "Ambient" }
+                                Option { key: "shadow"  label: "Shadow" }
+                            }
+                            Button { id: "reset-lighting"  style: Button  label: "Reset lighting and material"  on activate: toon.reset_lighting }
+                        }
+                    }
+                    Section {
+                        key: "frame"
+                        label: "Frame"
+                        expanded: bind(frame_open)
+                        Column {
+                            style: Section
+                            LinePlot { id: "frame-plot"  font: mono  label: "Frame interval"  series: frame_series  unit: "ms"  area_width: 200  area_height: 48 }
+                            Grid {
+                                columns: auto 1fr
+                                auto_rows: auto
+                                column_gap: 12
+                                row_gap: 4
+                                for row in frame_rows {
+                                    Text { key: row.key + "-name"  style: Attribute  text: row.name }
+                                    Text { key: row.key + "-value"  style: Value  text: row.value }
+                                }
+                            }
+                        }
+                    }
+                    Section {
+                        key: "draws"
+                        label: "Draws"
+                        expanded: bind(draws_open)
+                        Grid {
+                            columns: auto 1fr
+                            auto_rows: auto
+                            column_gap: 12
+                            row_gap: 4
+                            for row in draw_rows {
+                                Text { key: row.key + "-name"  style: Attribute  text: row.name }
+                                Text { key: row.key + "-value"  style: Value  text: row.value }
+                            }
+                        }
+                    }
+                    Section {
+                        key: "uploads"
+                        label: "Uploads"
+                        expanded: bind(uploads_open)
+                        Table {
+                            id: "uploads"
+                            style: Value
+                            label: "Uploads"
+                            rows: upload_rows
+                            row_key: "key"
+                            TableColumn { key: "name"  label: "Kind" }
+                            TableColumn { key: "last"  label: "Last"  width: 56 }
+                            TableColumn { key: "session"  label: "Session"  width: 64 }
+                        }
+                    }
+                    Section {
+                        key: "session"
+                        label: "Session"
+                        expanded: bind(session_open)
+                        Grid {
+                            columns: auto 1fr
+                            auto_rows: auto
+                            column_gap: 12
+                            row_gap: 4
+                            for row in session_rows {
+                                Text { key: row.key + "-name"  style: Attribute  text: row.name }
+                                Text { key: row.key + "-value"  style: Value  text: row.value }
+                            }
+                        }
+                    }
+                }
+                Text { id: "help"  style: Muted  text: "Right drag: orbit\nMiddle drag: pan\nWheel: zoom\nF: reset view\nSpace: switch path" }
+            }
+            VerticalScrollbar {
+                id: "inspector-scrollbar"
+                label: "Inspector scroll"
+                target: "inspector"
+                on activate: toon.scroll
+                hovered: scrollbar_hovered
+                focused: scrollbar_focused
+            }
+        }
+        // The scene: the host draws its frame here, and the camera toolbar
+        // floats over its top left corner.
+        ExternalTextureView {
+            id: "scene"
+            label: "Scene"
+            texture: "scene"
+            Row {
+                id: "toolbar"
+                style: Toolbar
+                stack_horizontal: start
+                stack_vertical: start
+                Button { id: "reset"  style: Button  label: "Reset"  on activate: toon.reset_camera }
+                Button { id: "zoom-in"  style: Button  label: "+"  on activate: toon.zoom_in }
+                Button { id: "zoom-out"  style: Button  label: "-"  on activate: toon.zoom_out }
+            }
+        }
+    }
+}

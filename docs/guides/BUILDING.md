@@ -718,63 +718,109 @@ clocks to settle; renderer reports [97](../reports/renderer/97-2026-10-25-handof
 and [98](../reports/renderer/98-2026-10-25-handoff-stage-2.md) record the
 baseline and the handoff beside it.
 
-The Tessera host of policy §9, `toon-tessera-host`, is built by its own
-intent, which fetches Tessera v0.6.0 at the pinned release commit:
+The Kumihimo host of policy §9, `toon-kumihimo-host`, is built by its own
+intent, which fetches Kumihimo v0.8.0 at the pinned release commit:
 
 ```sh
-ost build --profile lookdev --intent tessera-usd --jobs auto
-ost test --profile lookdev --intent tessera-usd
+ost build --profile lookdev --intent kumihimo-usd --jobs auto
+ost test --profile lookdev --intent kumihimo-usd
 ```
 
-It opens a dedicated scene pane beside a resizable, scrollable Inspector.
-Tessera's public C++ authoring API supplies the SplitPane, Grid statistics
-and Stack camera toolbar. The renderer produces the scene pane's physical
-extent and aspect ratio, not the whole window:
+An existing `tessera-usd` build directory is not reused: the intent, its
+option `TOON_ENABLE_KUMIHIMO` and Kumihimo's own `KUMIHIMO_` options are new
+names, so configure afresh.
+
+Text needs nothing installed. Kumihimo's builtin shaper shapes attribute names
+in Inter and values in JetBrains Mono. Both fonts are compiled into the host,
+and their SIL OFL 1.1 texts are copied to `kumihimo-fonts/` beside it. The
+title, section headings, buttons and help text keep Kumihimo's placeholder
+face. Kumihimo's tools are built too, so `kumihimo_view` checks the views
+before the panel builds, and a mistake in a view fails the build at its line
+and column.
+
+The host opens a dedicated scene pane beside a resizable, scrollable
+Inspector, following `toon-viewport`'s Telemetry window. Its UI is written in
+`.kumihimo` views (`adapters/kumihimo/views/`), embedded at build time and
+mounted in Kumihimo's `authoring::Runtime`:
+
+- `workspace.kumihimo`: a SplitPane, the Inspector with its collapsing
+  sections and scrollbar, and the scene pane, an `ExternalTextureView` whose
+  overlay is the camera toolbar.
+- `theme.kumihimo`: its colour tokens and named styles.
+
+The Inspector shows the scene, device, target and frame summary, then these
+sections:
+
+- **Rendering** (open at start): MSAA x1/x2/x4/x8, outlines, shadows, MMD
+  self-shadow and MMD morph tints.
+- **Background**: a colour picker for the clear colour behind the scene.
+- **Shadow views** (open at start): the shadow statistics, resolution, depth
+  and normal bias, filter radius, and Reset.
+- **Lighting and material**: scene lights, the key-light direction (X, Y, Z),
+  direct and ambient strength, the material view, and Reset.
+- **Frame**: the frame-interval plot and frame timing.
+- **Draws**, **Uploads** (last frame and session per kind) and **Session**
+  counters.
+
+The settings apply to the next frame's `DrawList`. A different MSAA count
+recreates the scene renderer at that count. The renderer produces the scene
+pane's physical extent and aspect ratio, not the whole window:
 
 ```sh
-toon-tessera-host --shaders <build>/backend/vulkan/shaders \
-  --tessera-shaders <build>/adapters/tessera/tessera-shaders --stage <stage.usd>
+toon-kumihimo-host --shaders <build>/backend/vulkan/shaders \
+  --kumihimo-shaders <build>/adapters/kumihimo/kumihimo-shaders --stage <stage.usd> \
+  [--samples N] [--views <dir>]
 ```
+
+`--samples` sets the initial MSAA count. `--views` loads the `.kumihimo` files
+from a folder instead of the embedded copies, so you can edit the layout
+without rebuilding.
 
 | Input | Operation |
 | --- | --- |
 | Inspector's Switch path, or Space | Toggle GPU handoff / CPU readback |
+| Section headers | Expand / collapse a section |
+| Radio options, checkboxes, sliders, colour picker, X/Y/Z fields, dropdown, Reset buttons | Change or reset the next frame's render settings |
 | Reset toolbar button, or F | Reset the camera to the framed scene |
 | Toolbar + / - | Dolly in / out |
 | Right drag / middle drag in the scene | Orbit / pan |
 | Wheel in the scene / Inspector | Dolly / scroll; UI input does not move the camera |
+| Drag the Inspector scrollbar's thumb | Scroll the Inspector |
 | Drag the divider | Resize the Inspector |
 | Tab / Shift+Tab, Enter | Focus controls / activate the focused control |
 | Arrows, Home / End with divider focused | Adjust the split / reach its limits |
-| Escape | Cancel a divider drag; otherwise close the window |
+| Up / Down, Home / End with the scrollbar focused | Scroll the Inspector by a step / to its ends |
+| Escape | Cancel a divider or scrollbar drag; otherwise close the window |
 
 Focus is visibly indicated and keyboard traversal reveals clipped Inspector
-controls. Normal button presses keep their accepted UI snapshot until release;
-telemetry labels pause during that press, while split dragging remains live.
-Viewport resize and native capture/focus loss cancel pending presses. Stationary
-hover is retargeted after UI replacement. The upstream follow-ups are
-[compatible pointer capture](https://github.com/animu-sphere/tessera/issues/153)
-and a [vertical scrollbar](https://github.com/animu-sphere/tessera/issues/154);
-the Inspector currently scrolls through wheel input and focus reveal.
+controls. The scrollbar's thumb takes keyboard focus only while the Inspector
+overflows. A button press carries over each new UI snapshot by its author ID,
+so telemetry labels keep updating while it is held. Viewport resize and native
+capture/focus loss cancel pending presses. Stationary hover is retargeted
+after UI replacement. Wheel input, focus reveal and the scrollbar move one
+Inspector offset; the scrollbar does not page on track clicks.
 
 This remains an opt-in, non-installed GPU handoff host, not a replacement for
-`toon-viewport` or its ImGui controls. It uses Tessera's ASCII placeholder text
-shaper; scene editing, runtime playback, native fonts and localization are not
-part of this UI slice.
+`toon-viewport` or its ImGui controls. It does not have Open File yet, nor the
+animation, morph, material, avatar-runtime and skeleton sections, the timing
+tables or the shadow-view previews. Kumihimo #419–#423 track what building
+these sections showed missing upstream. Scene editing, runtime playback and
+localization are not part of this UI slice.
 
 `--smoke <dir>` instead runs a scripted check under validation, comparing
 the presented scene region outside the toolbar with the CPU composite of its
-product through camera controls, divider dragging, window resize and both
-paths. It also checks native keyboard activation, UI/camera input isolation
-and capture cancellation. CTest registers 1x and 4x MSAA smokes plus the
-window-free `toon-tessera-panel` layout/input/comparison contract.
+product through camera controls, divider dragging, window resize, both
+paths and an MSAA change that recreates the renderer. It also checks native
+keyboard activation, a scrollbar thumb drag, UI/camera input isolation and
+capture cancellation. CTest registers 1x and 4x MSAA smokes plus the
+window-free `toon-kumihimo-panel` layout/input/comparison contract.
 
 `--measure <file> [--frames N] [--warmup N]` writes both paths' timings as JSON,
 presenting without vsync. Its `width`/`height` remain the window extent;
 `render_width`/`render_height` identify the scene product extent. Readback byte
 counts include both color and depth on the CPU path. `--width`, `--height` and
-`--samples` set the window and MSAA. The updated pin and checks are recorded in
-[report 121](../reports/renderer/121-2026-11-05-tessera-viewport-ui.md).
+`--samples` set the window and MSAA. [Report 126](../reports/renderer/126-2026-12-13-kumihimo-v080.md)
+records the current pin, fonts and sections and their checks.
 
 ## Late evaluated input and latency
 

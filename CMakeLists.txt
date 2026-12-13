@@ -44,9 +44,9 @@ option(TOON_ENABLE_WEBGPU "Build the optional WebGPU backend on Dawn" OFF)
 option(TOON_ENABLE_AVATAR_STATE "Build the optional avatar runtime state consumer" OFF)
 option(TOON_MMD_RUNTIME_VIEWPORT "Build the optional live MMD physics viewport host" OFF)
 option(TOON_VRM_RUNTIME_VIEWPORT "Build the optional live VRM motion/spring viewport host" OFF)
-# The Tessera example host (GPU handoff policy §9): Win32, with the Hydra
-# adapter and the Vulkan backend; fetches a pinned Tessera. Never installed.
-option(TOON_ENABLE_TESSERA "Build the Tessera example host" OFF)
+# The Kumihimo example host (GPU handoff policy §9): Win32, with the Hydra
+# adapter and the Vulkan backend; fetches a pinned Kumihimo. Never installed.
+option(TOON_ENABLE_KUMIHIMO "Build the Kumihimo example host" OFF)
 option(TOON_AVATAR_RUNTIME_PROVIDERS
   "Build the Hydra host check over real usd-avatar-runtime VRM providers" OFF)
 option(TOON_MMD_UV_PROVIDER_TEST
@@ -103,11 +103,11 @@ endif()
 if(TOON_ENABLE_VIEWPORT)
   add_subdirectory(adapters/viewport)
 endif()
-if(TOON_ENABLE_TESSERA)
+if(TOON_ENABLE_KUMIHIMO)
   if(NOT TOON_ENABLE_HYDRA2)
-    message(FATAL_ERROR "TOON_ENABLE_TESSERA needs the Hydra adapter (TOON_ENABLE_HYDRA2)")
+    message(FATAL_ERROR "TOON_ENABLE_KUMIHIMO needs the Hydra adapter (TOON_ENABLE_HYDRA2)")
   endif()
-  add_subdirectory(adapters/tessera)
+  add_subdirectory(adapters/kumihimo)
 endif()
 
 if(TOON_BUILD_TESTS)

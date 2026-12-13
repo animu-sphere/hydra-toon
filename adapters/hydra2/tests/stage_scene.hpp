@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // A USD stage through UsdImaging into hdToon's delegate, synced into a
-// FrameSnapshot: the scene of the measurement host and the Tessera host.
+// FrameSnapshot: the scene of the measurement host and the Kumihimo host.
 // Test and example code only.
 #pragma once
 

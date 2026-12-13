@@ -3,8 +3,10 @@
 #include "panel.hpp"
 
 #include <cmath>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <variant>
 
 namespace {
 
@@ -13,28 +15,36 @@ void Require(bool condition, const char* message) {
     throw std::runtime_error(message);
 }
 
-tessera::Point Center(tessera::Rect rect) {
+kumihimo::Point Center(kumihimo::Rect rect) {
   return {rect.origin.x + rect.size.width / 2, rect.origin.y + rect.size.height / 2};
 }
 
 void PanelContract() {
-  using namespace tessera;
-  using toon_tessera::PanelAction;
-  toon_tessera::Panel panel;
-  toon_tessera::PanelState state;
+  using namespace kumihimo;
+  using toon_kumihimo::PanelAction;
+  toon_kumihimo::Panel panel;
+  toon_kumihimo::PanelState state;
   Size size{1024, 640};
   std::int64_t time = 0;
   const auto event = [&](auto data) {
     return panel.Dispatch({std::chrono::microseconds(++time), std::move(data)});
   };
+  // Tab order runs through every Inspector control; walk it to a target.
+  const auto focus = [&](const char* id, auto direction) {
+    for (int step = 0; step < 64 && panel.focused() != id; ++step)
+      (void)event(direction);
+    Require(panel.focused() == id, "focus navigation must reach every control");
+  };
   const auto click = [&](const char* id, PanelAction action) {
     const Point position = Center(panel.bounds(id));
     Require(event(PointerDown{{1}, position}).empty(), "press must not activate");
+    const auto pressed = panel.paint();
     // Telemetry changes every frame while native clicks span several frames.
     for (int i = 0; i < 3; ++i) {
       ++state.frame;
       panel.Update(state, size);
     }
+    Require(panel.paint() != pressed, "telemetry must keep updating during a press");
     const auto actions = event(PointerUp{{1}, position});
     Require(actions == std::vector{action}, "click across frames lost or duplicated its action");
   };
@@ -85,11 +95,10 @@ void PanelContract() {
   Require(panel.sidebar_size() == dragged - 8, "focused separator must support arrow keys");
   (void)event(KeyDown{Key::home});
   Require(panel.sidebar_size() == 176, "Home must reach the inspector minimum");
-  (void)event(FocusPrevious{});
+  focus("switch", FocusPrevious{});
   Require(event(Activate{}) == std::vector{PanelAction::SwitchPath},
       "keyboard and pointer must request the same path command");
-  (void)event(FocusNext{});
-  (void)event(FocusNext{});
+  focus("reset", FocusNext{});
   Require(event(Activate{}) == std::vector{PanelAction::ResetCamera},
       "Tab must reach the viewport toolbar");
 
@@ -100,17 +109,50 @@ void PanelContract() {
     Require(viewport.origin.x >= 0 && viewport.origin.x + viewport.size.width <= size.width + 0.01F &&
                 viewport.size.width > 0 && viewport.size.height == size.height,
         "scaled layout must retain a nonempty scene inside the window");
-    const auto previous = panel.bounds("statistics").origin.y;
+    const auto previous = panel.bounds("help").origin.y;
     (void)event(Scroll{{20, 100}, {0, 1000}});
-    Require(panel.bounds("statistics").origin.y < previous,
+    Require(panel.bounds("help").origin.y < previous,
         "wheel over inspector must scroll its clipped contents");
     (void)event(Scroll{{20, 100}, {0, -1000}});
-    (void)event(FocusPrevious{});
-    (void)event(FocusPrevious{});
+    Require(panel.inspector_scroll() == 0, "wheel must return the inspector to its top");
+    const auto top = panel.bounds("help").origin.y;
+
+    const auto thumb = Center(panel.bounds("inspector-scrollbar-thumb"));
+    Require(!panel.IsScenePoint(thumb), "scrollbar input must not reach the camera");
+    (void)event(PointerDown{{1}, thumb});
+    Require(panel.scrolling(), "scrollbar thumb must capture a primary press");
+    (void)event(PointerMove{{1}, {thumb.x, thumb.y + 12}});
+    ++state.frame;
+    panel.Update(state, size);
+    Require(panel.scrolling(), "scrollbar capture must survive a new snapshot");
+    (void)event(PointerMove{{1}, {thumb.x, thumb.y + 24}});
+    Require(event(PointerUp{{1}, {thumb.x, thumb.y + 24}}).empty(),
+        "scrollbar drag must not request a host action");
+    const float dragged_scroll = panel.inspector_scroll();
+    Require(!panel.scrolling() && dragged_scroll > 0,
+        "scrollbar drag must scroll the inspector and release");
+    Require(panel.bounds("help").origin.y < top,
+        "scrollbar drag must move the inspector's clipped contents");
+    (void)event(Scroll{{20, 100}, {0, 20}});
+    Require(panel.inspector_scroll() > dragged_scroll,
+        "wheel and scrollbar must share one inspector offset");
+    (void)event(Scroll{{20, 100}, {0, -1000}});
+
+    // The press focused the thumb, which steps by keys; then back to the
+    // Inspector's Switch, and forward past its controls and the divider to
+    // the toolbar.
+    (void)event(Navigate{Direction::down});
+    Require(panel.inspector_scroll() == 16, "focused scrollbar must step the inspector");
+    (void)event(KeyDown{Key::end});
+    const float maximum = panel.inspector_scroll();
+    Require(maximum > 16, "End must reach the inspector's scroll limit");
+    (void)event(Navigate{Direction::down});
+    Require(panel.inspector_scroll() == maximum, "scrolling must clamp at the limit");
+    focus("switch", FocusPrevious{});
     Require(event(Activate{}) == std::vector{PanelAction::SwitchPath},
         "focus navigation must reveal the scrolled inspector control");
-    (void)event(FocusNext{});
-    (void)event(FocusNext{});
+    Require(panel.bounds("switch").origin.y >= 0, "focus reveal must show the Switch");
+    focus("reset", FocusNext{});
   }
   size = {1024, 640};
   panel.Update(state, size);
@@ -127,7 +169,7 @@ void PanelContract() {
 }
 
 void CompositeContract() {
-  using namespace toon_tessera;
+  using namespace toon_kumihimo;
   Toon::ColorProduct product;
   product.width = 2;
   product.height = 2;
@@ -166,7 +208,7 @@ int main() {
   try {
     PanelContract();
     CompositeContract();
-    std::cout << "Tessera workspace layout, input and composite contracts passed\n";
+    std::cout << "Kumihimo workspace layout, input and composite contracts passed\n";
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

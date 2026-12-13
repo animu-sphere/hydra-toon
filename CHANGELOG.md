@@ -15,6 +15,29 @@ version has a record in [docs/releases/](docs/releases/README.md).
   The generated consumer probe includes shared channel names across sources/actors
   and nonidentity clock mappings.
 
+- `toon-kumihimo-host` moves to Kumihimo v0.8.0 and builds its UI from
+  `.kumihimo` views on Kumihimo's `authoring::Runtime`, checked by
+  `kumihimo_view` at build time. The Inspector follows `toon-viewport`'s
+  Telemetry window in collapsing sections: Rendering (MSAA, outlines, shadows,
+  MMD toggles), Background, Shadow views, Lighting and material (with the
+  key-light direction), Frame, Draws, Uploads and Session. The controls drive
+  the next frame's `DrawList`, and an MSAA change recreates the scene
+  renderer. Attribute names use Inter and values JetBrains Mono, compiled
+  into Kumihimo's builtin font stack, so no font library or file is
+  installed. The title, headings and buttons keep the placeholder face. The
+  new flag is `--views DIR`. Renderer reports 125 and 126 record the checks;
+  Kumihimo #378–#387 were resolved by v0.8.0, and #419–#423 track what the
+  sections still need.
+
+- The Tessera example host follows Tessera's rename to Kumihimo and its
+  v0.7.0 release: `adapters/kumihimo/`, `toon-kumihimo-host`, the
+  `kumihimo-usd` intent and `TOON_ENABLE_KUMIHIMO` replace the `tessera`
+  names, and `--kumihimo-shaders` replaces `--tessera-shaders`. Configure in
+  a fresh build directory. Button presses now carry over UI snapshots, so
+  telemetry stays live while one is held, and the Inspector gains a
+  draggable, keyboard-operable scrollbar. Renderer report 124 records the pin
+  and checks.
+
 - `toon-tessera-host` consumes Tessera v0.6.0 and adds a resizable, scrollable
   Inspector, shared-column statistics and an overlaid camera toolbar through
   public C++ composition. The renderer follows the scene pane's extent/aspect;

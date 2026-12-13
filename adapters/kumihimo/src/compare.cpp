@@ -7,7 +7,7 @@
 #include <fstream>
 #include <stdexcept>
 
-namespace toon_tessera {
+namespace toon_kumihimo {
 namespace {
 
 double Encode(double linear) {
@@ -49,7 +49,7 @@ Comparison CompareComposite(const std::vector<std::uint8_t>& presented,
       const double alpha = source[3] / 255.0;
       bool exact = true;
       for (std::uint32_t c = 0; c < 3; ++c) {
-        // Premultiplied source-over in linear light, as Tessera blends.
+        // Premultiplied source-over in linear light, as Kumihimo blends.
         const double linear = source[c] / 255.0 + clear[c] * (1.0 - alpha);
         const std::uint32_t expected = Quantize(Encode(linear));
         const std::uint32_t actual = shown[bgra ? 2 - c : c];
@@ -83,4 +83,4 @@ void WritePpm(const std::string& path, const std::vector<std::uint8_t>& presente
   if (!out) throw std::runtime_error("cannot write " + path);
 }
 
-} // namespace toon_tessera
+} // namespace toon_kumihimo

@@ -6,6 +6,9 @@ finding gets a new report and a one-line forward note on the old one.
 
 | Report | Subject |
 | --- | --- |
+| [126](126-2026-12-13-kumihimo-v080.md) | Kumihimo v0.8.0: builtin Inter/JetBrains Mono replace HarfBuzz/FreeType and Noto Sans; the host UI follows the native Telemetry window in Accordion sections with Grid, Table, RadioGroup, ColorPicker, VectorInput and an ExternalTextureView overlay; MSAA, background and key direction ported; 42/42 CTests, 1x/4x native comparisons including an MSAA switch; Kumihimo #419–#423 filed |
+| [125](125-2026-12-12-kumihimo-views-fonts.md) | Kumihimo host UI in `.kumihimo` views on `authoring::Runtime`, following the native viewport's Telemetry window: View/Lighting/Statistics tabs driving the frame's settings, Noto Sans labels beside placeholder titles through the glyph atlas; 42/42 CTests, fonts-off build, 1x/4x native comparisons; Kumihimo #378–#387 filed |
+| [124](124-2026-12-12-kumihimo-v070.md) | Kumihimo v0.7.0 (Tessera renamed): `kumihimo-usd` host, target and option renames; compatible pointer capture keeps telemetry live during presses; Inspector `VerticalScrollbar`; 42/42 CTests, 1x/4x native comparisons with a native thumb drag |
 | [123](123-2026-11-08-avatar-state-provenance-export.md) | Versioned capabilities and complete source/actor/evaluator/clock export; shared sample channel identities, independent oracle and retained runtime capture |
 | [122](122-2026-11-08-avatar-state-export.md) | Opt-in accepted-input JSON export; six-state headless Direct consumer comparison with an independent runtime-owned oracle, identity/visibility omission controls and retained native-runtime capture |
 | [121](121-2026-11-05-tessera-viewport-ui.md) | Tessera v0.6.0 dedicated scene pane, resizable Inspector and camera toolbar; window-free input/layout contracts, 1x/4x native Vulkan comparisons and upstream capture/scrollbar requests |
