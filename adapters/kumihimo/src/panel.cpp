@@ -4,9 +4,11 @@
 #include "embedded_views.hpp"
 
 #include <kumihimo/input/pointer.hpp>
+#include <kumihimo/input/text_edit.hpp>
 #include <kumihimo/ui/view_source.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -79,6 +81,46 @@ std::uint32_t Resolution(const std::string& key) {
   return key == "r512" ? 512U : key == "r1024" ? 1024U : key == "r4096" ? 4096U : 2048U;
 }
 
+std::string SamplesKey(std::uint32_t samples) {
+  return samples >= 8 ? "x8" : samples >= 4 ? "x4" : samples >= 2 ? "x2" : "x1";
+}
+
+std::uint32_t Samples(const std::string& key) {
+  return key == "x8" ? 8U : key == "x4" ? 4U : key == "x2" ? 2U : 1U;
+}
+
+// The ColorPicker edits sRGB-encoded HSV; the renderer clears in linear RGB.
+double Encode(double linear) {
+  return linear <= 0.0031308 ? 12.92 * linear : 1.055 * std::pow(linear, 1.0 / 2.4) - 0.055;
+}
+
+float Decode(float encoded) {
+  return encoded <= 0.04045F ? encoded / 12.92F : std::pow((encoded + 0.055F) / 1.055F, 2.4F);
+}
+
+kumihimo::HsvColor Hsv(Toon::Float3 linear) {
+  const double r = Encode(linear.x), g = Encode(linear.y), b = Encode(linear.z);
+  const double high = std::max({r, g, b}), low = std::min({r, g, b}), range = high - low;
+  double hue = 0;
+  if (range > 0) {
+    hue = high == r ? std::fmod((g - b) / range, 6.0) : high == g ? (b - r) / range + 2 : (r - g) / range + 4;
+    hue *= 60;
+    if (hue < 0) hue += 360;
+  }
+  return {hue, high > 0 ? range / high : 0.0, high};
+}
+
+Toon::Float3 Linear(const kumihimo::HsvColor& hsv) {
+  const auto color = kumihimo::to_color(hsv);
+  return {Decode(color.r), Decode(color.g), Decode(color.b)};
+}
+
+// A NumberInput's draft: a single-line edit state of its own `owner`.
+kumihimo::TextEditState Draft(std::uint64_t owner, float value) {
+  return Require(kumihimo::make_text_edit_state(owner, Format("%.2f", static_cast<double>(value))),
+      "key direction draft rejected");
+}
+
 Toon::MaterialDebug MaterialView(const std::string& key) {
   using M = Toon::MaterialDebug;
   return key == "base_color" ? M::BaseColor
@@ -93,7 +135,7 @@ Toon::MaterialDebug MaterialView(const std::string& key) {
 
 // The names the workspace view reads, binds and requests, as runtime states.
 struct Panel::Names {
-  explicit Names(ui::Runtime& r)
+  Names(ui::Runtime& r, std::uint32_t samples)
       : scene(r.state<std::string>("scene", "")),
         device(r.state<std::string>("device", "")),
         mode(r.state<std::string>("mode", "")),
@@ -111,17 +153,32 @@ struct Panel::Names {
         scrollbar_hovered(r.state<bool>("scrollbar_hovered", false)),
         scrollbar_focused(r.state<bool>("scrollbar_focused", false)),
         sidebar(r.state<float>("sidebar", kSidebar)),
-        section(r.state<std::string>("section", "view")),
+        rendering_open(r.state<bool>("rendering_open", true)),
+        background_section_open(r.state<bool>("background_section_open", false)),
+        shadows_open(r.state<bool>("shadows_open", true)),
+        lighting_open(r.state<bool>("lighting_open", false)),
+        frame_open(r.state<bool>("frame_open", false)),
+        draws_open(r.state<bool>("draws_open", false)),
+        uploads_open(r.state<bool>("uploads_open", false)),
+        session_open(r.state<bool>("session_open", false)),
+        msaa(r.state<std::string>("msaa", SamplesKey(samples))),
+        background(r.state<kumihimo::HsvColor>("background", Hsv(RenderSettings{}.background))),
+        background_open(r.state<bool>("background_open", false)),
         outlines(r.state<bool>("outlines", true)),
         shadows(r.state<bool>("shadows", true)),
         mmd_self_shadow(r.state<bool>("mmd_self_shadow", true)),
         mmd_morph_tints(r.state<bool>("mmd_morph_tints", false)),
         shadow_resolution(r.state<std::string>("shadow_resolution", "r2048")),
-        shadow_resolution_open(r.state<bool>("shadow_resolution_open", false)),
         depth_bias(r.state<float>("depth_bias", Toon::ShadowSettings{}.depth_bias)),
         normal_bias(r.state<float>("normal_bias", Toon::ShadowSettings{}.normal_bias)),
         filter_radius(r.state<float>("filter_radius", Toon::ShadowSettings{}.filter_radius)),
         scene_lights(r.state<bool>("scene_lights", true)),
+        key_x(r.state<float>("key_x", Toon::LightingDebug{}.key_direction.x)),
+        key_y(r.state<float>("key_y", Toon::LightingDebug{}.key_direction.y)),
+        key_z(r.state<float>("key_z", Toon::LightingDebug{}.key_direction.z)),
+        key_x_draft(r.state<kumihimo::TextEditState>("key_x_draft", Draft(1, Toon::LightingDebug{}.key_direction.x))),
+        key_y_draft(r.state<kumihimo::TextEditState>("key_y_draft", Draft(2, Toon::LightingDebug{}.key_direction.y))),
+        key_z_draft(r.state<kumihimo::TextEditState>("key_z_draft", Draft(3, Toon::LightingDebug{}.key_direction.z))),
         direct_strength(r.state<float>("direct_strength", 1.0F)),
         ambient_strength(r.state<float>("ambient_strength", 1.0F)),
         material_view(r.state<std::string>("material_view", "surface")),
@@ -134,89 +191,49 @@ struct Panel::Names {
   kumihimo::Signal<float> min_inspector, min_scene, handle;
   kumihimo::Signal<bool> scrollbar_hovered, scrollbar_focused;
   kumihimo::Signal<float> sidebar;
-  kumihimo::Signal<std::string> section;
+  kumihimo::Signal<bool> rendering_open, background_section_open, shadows_open, lighting_open,
+      frame_open, draws_open, uploads_open, session_open;
+  kumihimo::Signal<std::string> msaa;
+  kumihimo::Signal<kumihimo::HsvColor> background;
+  kumihimo::Signal<bool> background_open;
   kumihimo::Signal<bool> outlines, shadows, mmd_self_shadow, mmd_morph_tints;
   kumihimo::Signal<std::string> shadow_resolution;
-  kumihimo::Signal<bool> shadow_resolution_open;
   kumihimo::Signal<float> depth_bias, normal_bias, filter_radius;
   kumihimo::Signal<bool> scene_lights;
+  kumihimo::Signal<float> key_x, key_y, key_z;
+  kumihimo::Signal<kumihimo::TextEditState> key_x_draft, key_y_draft, key_z_draft;
   kumihimo::Signal<float> direct_strength, ambient_strength;
   kumihimo::Signal<std::string> material_view;
   kumihimo::Signal<bool> material_view_open;
 };
 
-Panel::Panel(std::vector<std::byte> font, std::filesystem::path views)
-    : text_(std::move(font)) {
+Panel::Panel(std::uint32_t samples, std::filesystem::path views) {
+  // The views style themselves (theme.kumihimo). The divider's handle and
+  // the uploads table's header are nodes the widgets generate under IDs,
+  // which only the host's sheet reaches.
   using S = kumihimo::StyleSelector;
   const auto rule = [&](S selector, auto declare) {
     kumihimo::StyleDeclarations values;
     declare(values);
     sheet_.rules.push_back({std::move(selector), values});
   };
-  const kumihimo::FontId label = text_.label_font();
-  rule(S::of_id("workspace"), [](auto& s) {
-    s.overflow = kumihimo::Overflow::clip;
-    s.text.font = kPlaceholderFont;
-    s.text.size = 13.0F;
-    s.color = Rgb(225, 230, 240);
-  });
-  rule(S::of_id("inspector-pane"), [](auto& s) { s.background = Rgb(24, 28, 38); });
-  rule(S::of_class("inspector"), [](auto& s) {
-    s.padding = kumihimo::Edges{12, 12, 12, 12};
-    s.gap = 10.0F;
-  });
-  rule(S::of_class("section"), [](auto& s) {
-    s.gap = 8.0F;
-    s.padding = kumihimo::Edges{8, 0, 0, 0};
-  });
   rule(S::of_id("workspace-handle"), [](auto& s) {
     s.border = kumihimo::Edges{1, 1, 1, 1};
     s.border_color = Rgb(62, 72, 90);
   });
-  rule(S::of_class("title"), [](auto& s) {
-    s.text.size = 18.0F;
-    s.color = Rgb(255, 255, 255);
-  });
-  rule(S::of_class("heading"), [](auto& s) {
-    s.color = Rgb(160, 190, 240);
-    s.padding = kumihimo::Edges{6, 0, 0, 0};
-  });
-  rule(S::of_class("muted"), [](auto& s) { s.color = Rgb(155, 168, 190); });
-  // Measurements and their names in the label face.
-  rule(S::of_class("attribute"), [label](auto& s) {
-    s.text.font = label;
-    s.color = Rgb(155, 168, 190);
-  });
-  rule(S::of_class("value"), [label](auto& s) { s.text.font = label; });
-  rule(S::of_class("button"), [](auto& s) {
-    s.padding = kumihimo::Edges{6, 10, 6, 10};
-    s.border = kumihimo::Edges{1, 1, 1, 1};
-    s.border_color = Rgb(90, 120, 180);
-    s.corner_radius = 4.0F;
-    s.background = Rgb(47, 74, 128);
-    s.align = kumihimo::Align::center;
-  });
-  rule(S::of_class("button", {.hover = true}), [](auto& s) { s.background = Rgb(62, 94, 155); });
-  rule(S::of_class("button", {.active = true}), [](auto& s) { s.background = Rgb(32, 54, 100); });
-  rule(S::of_class("button", {.focus = true}), [](auto& s) { s.border_color = Rgb(225, 235, 255); });
   rule(S::of_id("workspace-handle", {.focus = true}), [](auto& s) {
     s.border_color = Rgb(225, 235, 255);
   });
-  rule(S::of_id("viewport"), [](auto& s) { s.overflow = kumihimo::Overflow::clip; });
-  // The camera toolbar floats over the scene's top left corner.
-  rule(S::of_id("toolbar"), [](auto& s) {
-    s.position = kumihimo::Position::absolute;
-    s.left = std::optional<float>(8.0F);
-    s.top = std::optional<float>(8.0F);
-    s.padding = kumihimo::Edges{4, 4, 4, 4};
-    s.gap = 4.0F;
-    s.background = Rgb(24, 28, 38, 0.9F);
-    s.corner_radius = 6.0F;
-  });
+  // A view's Table cannot style its header, whose generated cells keep a
+  // light background: dark text keeps their labels readable.
+  for (const char* column : {"uploads-column-name", "uploads-column-last", "uploads-column-session"}) {
+    rule(S::of_id(column), [](auto& s) { s.color = Rgb(24, 28, 38); });
+  }
 
   runtime_ = std::make_unique<ui::Runtime>(ui::RuntimeOptions{
       .viewport = {640, 360}, .text = &text_, .sheet = &sheet_});
-  names_ = std::make_unique<Names>(*runtime_);
+  for (const auto& [name, font] : Text::fonts()) runtime_->font(name, font);
+  names_ = std::make_unique<Names>(*runtime_, samples);
   const auto command = [&](const char* id, const char* label, std::function<void(ui::Change&)> run) {
     (void)Require(runtime_->command(ui::Command(id, label).run(std::move(run))),
         "workspace command rejected");
@@ -238,6 +255,13 @@ Panel::Panel(std::vector<std::byte> font, std::filesystem::path views)
   command("toon.reset_lighting", "Reset lighting and material", [this](ui::Change& change) {
     const Toon::LightingDebug defaults;
     change.set(names_->scene_lights, defaults.scene_lights);
+    change.set(names_->key_x, defaults.key_direction.x);
+    change.set(names_->key_y, defaults.key_direction.y);
+    change.set(names_->key_z, defaults.key_direction.z);
+    // New drafts, of owners the earlier ones never had.
+    change.set(names_->key_x_draft, Draft(next_owner_++, defaults.key_direction.x));
+    change.set(names_->key_y_draft, Draft(next_owner_++, defaults.key_direction.y));
+    change.set(names_->key_z_draft, Draft(next_owner_++, defaults.key_direction.z));
     change.set(names_->direct_strength, defaults.direct_scale);
     change.set(names_->ambient_strength, defaults.ambient_scale);
     change.set(names_->material_view, std::string("surface"));
@@ -257,10 +281,6 @@ Panel::~Panel() = default;
 
 void Panel::Take(kumihimo::Result<ui::RuntimeUpdate> update, const char* operation) {
   (void)Require(std::move(update), operation);
-}
-
-bool Panel::real_font() const {
-  return text_.label_font() == kLabelFont;
 }
 
 void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
@@ -387,6 +407,8 @@ std::vector<PanelAction> Panel::Dispatch(const kumihimo::InputEvent& event) {
 RenderSettings Panel::settings() const {
   const auto& n = *names_;
   RenderSettings settings;
+  settings.samples = Samples(n.msaa.read());
+  settings.background = Linear(n.background.read());
   settings.outlines = n.outlines.read();
   settings.shadows = n.shadows.read();
   settings.mmd_self_shadow = n.mmd_self_shadow.read();
@@ -398,6 +420,7 @@ RenderSettings Panel::settings() const {
   settings.lighting.scene_lights = n.scene_lights.read();
   settings.lighting.direct_scale = n.direct_strength.read();
   settings.lighting.ambient_scale = n.ambient_strength.read();
+  settings.lighting.key_direction = {n.key_x.read(), n.key_y.read(), n.key_z.read()};
   settings.lighting.material = MaterialView(n.material_view.read());
   return settings;
 }

@@ -73,6 +73,11 @@ struct PanelState {
 // The render settings the Inspector's controls hold, applied to each frame's
 // draw list as the native viewport applies its overlay's controls.
 struct RenderSettings {
+  // Samples per pixel the Inspector requests; the host rebuilds its renderer
+  // when this differs from what it draws with.
+  std::uint32_t samples = 4;
+  // The scene's clear colour, linear RGB.
+  Toon::Float3 background{0.05F, 0.10F, 0.15F};
   bool outlines = true;
   bool shadows = true;
   bool mmd_self_shadow = true;
@@ -88,10 +93,10 @@ enum class PanelAction { SwitchPath,
 
 class Panel {
 public:
-  // `views` names a folder holding workspace.kumihimo and the files it
-  // imports; empty composes the sources embedded at build time. `font` is the
-  // label face's bytes; empty draws every label with placeholder glyphs.
-  explicit Panel(std::vector<std::byte> font = {}, std::filesystem::path views = {});
+  // `samples` is the MSAA the host starts with. `views` names a folder
+  // holding workspace.kumihimo and the files it imports; empty composes the
+  // sources embedded at build time.
+  explicit Panel(std::uint32_t samples = 4, std::filesystem::path views = {});
   ~Panel();
   Panel(const Panel&) = delete;
   Panel& operator=(const Panel&) = delete;
@@ -101,10 +106,9 @@ public:
 
   [[nodiscard]] RenderSettings settings() const;
   [[nodiscard]] const kumihimo::UiDrawList& paint() const;
-  // paint() with its real-font text lowered to images of atlas pages whose
-  // handles start at `first`.
+  // paint() with its Inter and JetBrains Mono text lowered to images of
+  // atlas pages whose handles start at `first`.
   [[nodiscard]] kumihimo::GlyphAtlasFrame Prepare(float scale, kumihimo::ImageHandle first);
-  [[nodiscard]] bool real_font() const;
 
   [[nodiscard]] kumihimo::Rect bounds(const char* id) const;
   [[nodiscard]] kumihimo::Rect viewport() const {
@@ -134,6 +138,8 @@ private:
   std::unique_ptr<kumihimo::authoring::Runtime> runtime_;
   std::unique_ptr<Names> names_;
   std::vector<PanelAction> requested_;
+  // Owners of the key direction's drafts after the first three.
+  std::uint64_t next_owner_ = 4;
   std::deque<double> intervals_;
   std::optional<kumihimo::Point> pointer_;
   // The last dispatched event's time, for the panel's own cancel events.

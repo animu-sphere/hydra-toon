@@ -1,5 +1,7 @@
 # Kumihimo host UI in views, with a label face
 
+> Later: [report 126](126-2026-12-13-kumihimo-v080.md) moves the host to Kumihimo v0.8.0, replacing the HarfBuzz/FreeType label face with the builtin Inter and JetBrains Mono and the tabs with the native window's sections.
+
 Date: 2026-12-12. Windows x86_64, MSVC 14.51.36231, Release, OpenUSD 26.08
 through the existing `lookdev` runtime; NVIDIA RTX A5000, Vulkan driver value
 2504261632; `slangc` from Vulkan SDK 1.4.350.0; `ost` 0.23.21. Kumihimo

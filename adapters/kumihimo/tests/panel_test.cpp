@@ -19,12 +19,10 @@ kumihimo::Point Center(kumihimo::Rect rect) {
   return {rect.origin.x + rect.size.width / 2, rect.origin.y + rect.size.height / 2};
 }
 
-std::vector<std::byte> font_bytes;
-
 void PanelContract() {
   using namespace kumihimo;
   using toon_kumihimo::PanelAction;
-  toon_kumihimo::Panel panel(font_bytes);
+  toon_kumihimo::Panel panel;
   toon_kumihimo::PanelState state;
   Size size{1024, 640};
   std::int64_t time = 0;
@@ -206,17 +204,8 @@ void CompositeContract() {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int main() {
   try {
-    // The label face, when the build has fonts: the test's argument.
-    if (argc > 1) {
-      std::ifstream file(argv[1], std::ios::binary | std::ios::ate);
-      Require(file.good(), "cannot open the label font");
-      font_bytes.resize(static_cast<std::size_t>(file.tellg()));
-      file.seekg(0);
-      file.read(reinterpret_cast<char*>(font_bytes.data()),
-          static_cast<std::streamsize>(font_bytes.size()));
-    }
     PanelContract();
     CompositeContract();
     std::cout << "Kumihimo workspace layout, input and composite contracts passed\n";

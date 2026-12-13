@@ -15,17 +15,19 @@ version has a record in [docs/releases/](docs/releases/README.md).
   The generated consumer probe includes shared channel names across sources/actors
   and nonidentity clock mappings.
 
-- `toon-kumihimo-host` builds its UI from `.kumihimo` views on Kumihimo's
-  `authoring::Runtime`, following `toon-viewport`'s Telemetry window. The
-  Inspector gains View, Lighting and Statistics tabs. Their outline, shadow,
-  MMD, lighting and material-view controls drive the next frame's `DrawList`,
-  and the statistics add the frame-interval plot, draws, uploads and session
-  counters. Numbers and attribute names use Noto Sans through Kumihimo's
-  HarfBuzz/FreeType module (`TOON_KUMIHIMO_FONTS`, default on, which needs
-  HarfBuzz 10.2.0 and FreeType 2.13.3 installed), while the title keeps the
-  placeholder face. The new flags are `--font FILE|none` and `--views DIR`.
-  Renderer report 125 records the checks, and Kumihimo #378–#387 track the
-  elements the remaining controls need.
+- `toon-kumihimo-host` moves to Kumihimo v0.8.0 and builds its UI from
+  `.kumihimo` views on Kumihimo's `authoring::Runtime`, checked by
+  `kumihimo_view` at build time. The Inspector follows `toon-viewport`'s
+  Telemetry window in collapsing sections: Rendering (MSAA, outlines, shadows,
+  MMD toggles), Background, Shadow views, Lighting and material (with the
+  key-light direction), Frame, Draws, Uploads and Session. The controls drive
+  the next frame's `DrawList`, and an MSAA change recreates the scene
+  renderer. Attribute names use Inter and values JetBrains Mono, compiled
+  into Kumihimo's builtin font stack, so no font library or file is
+  installed. The title, headings and buttons keep the placeholder face. The
+  new flag is `--views DIR`. Renderer reports 125 and 126 record the checks;
+  Kumihimo #378–#387 were resolved by v0.8.0, and #419–#423 track what the
+  sections still need.
 
 - The Tessera example host follows Tessera's rename to Kumihimo and its
   v0.7.0 release: `adapters/kumihimo/`, `toon-kumihimo-host`, the

@@ -509,12 +509,15 @@ Hydra adapter, the Vulkan backend and Windows, and never installed.
 `src/main.cpp` owns the window, Win32 messages, instance, surface, device,
 swapchain and frame loop. `src/panel.*` mounts the workspace views in a
 Kumihimo `authoring::Runtime`. It supplies their inputs and commands, styles
-them, and turns their bindings into the frame's render settings. The views,
-`views/*.kumihimo`, are embedded into the `toon-kumihimo-panel` library at
-build time by `cmake/ToonEmbedViews.cmake`. `src/text.*` routes the label
-face to Kumihimo's HarfBuzz/FreeType shaper and other text to its placeholder
-shaper. It lowers the label runs into glyph-atlas pages, which the host
-uploads each frame. `src/compare.*` owns the smoke's comparison with the
+them, and turns their bindings into the frame's render settings, including
+the MSAA count, for which the host recreates the scene renderer, and the
+background it clears to. The views, `views/*.kumihimo`, are checked by
+`kumihimo_view` and embedded into the `toon-kumihimo-panel` library at build
+time by `cmake/ToonEmbedViews.cmake`. `src/text.*` routes the `ui` and `mono`
+fonts (Kumihimo's compiled-in Inter and JetBrains Mono) to its builtin shaper
+and other text to its placeholder shaper. It lowers the real-font runs into
+glyph-atlas pages, passing placeholder runs through, and the host uploads the
+pages each frame. `src/compare.*` owns the smoke's comparison with the
 reference composite. It lends its device through
 `validation/lending_host.hpp`, which accepts the instance and device
 extensions a presenting host adds (surface and swapchain), and loads the
@@ -538,12 +541,13 @@ runs a committed stage briefly where a presenting device exists.
 Kumihimo (formerly Tessera) is acquired by
 `toon_configure_kumihimo_dependencies()` in `cmake/ToonDependencies.cmake`:
 `FetchContent` from Kumihimo's repository at a pinned commit, embedded with
-`KUMIHIMO_BUILD_VULKAN=ON` and its tests, examples, tools and install rules
-off, linked as `kumihimo::vulkan`. With `TOON_KUMIHIMO_FONTS` (on by
-default), its fonts module is built too and linked as `kumihimo::fonts`. It
-uses an installed HarfBuzz 10.2.0 and FreeType 2.13.3, whose DLLs are copied
-beside the host and its test, together with Kumihimo's Noto Sans fixture and
-its OFL licence. Kumihimo checks its own `slangc`
+`KUMIHIMO_BUILD_VULKAN`, `KUMIHIMO_BUILD_FONTS_BUILTIN`,
+`KUMIHIMO_BUILD_DEFAULT_FONTS` and `KUMIHIMO_BUILD_TOOLS` on and its
+HarfBuzz/FreeType module, tests, examples and install rules off. The panel
+links `kumihimo::core`, `kumihimo::fonts_builtin` and `kumihimo::default_fonts`,
+and the host `kumihimo::vulkan`. The tools provide `kumihimo_add_documents`,
+which checks the views at build time. The default fonts' OFL texts are copied
+to `kumihimo-fonts/` beside the host. Kumihimo checks its own `slangc`
 version; the project passes it the `slangc` it found. Kumihimo's SPIR-V
 artifacts are copied beside the executable at build time and read by the
 host, which passes their words to Kumihimo. No other target links Kumihimo,
@@ -692,9 +696,9 @@ downloads the pinned Dawn and DXC releases at configure time and adds
 WebGPU CTests; `webgpu-usd` adds the Hydra adapter, so the WebGPU viewport
 opens USD stages, and the USD parity and cost CTests. No other intent and
 not the published package links Dawn. The `kumihimo-usd` intent fetches the
-pinned Kumihimo v0.7.0 commit at configure time and adds `toon-kumihimo-host`,
-its window-free UI contract and 1x/4x native smokes. `panel.*` owns public C++
-authoring, accepted UI snapshots, logical layout and input; `main.cpp` owns
+pinned Kumihimo v0.8.0 commit at configure time and adds `toon-kumihimo-host`,
+its window-free UI contract and 1x/4x native smokes. `panel.*` owns the Runtime
+mounting the views, their states and commands, logical layout and input; `main.cpp` owns
 Win32 capture, camera commands and pixel-aligned GPU product placement.
 No renderer-core or installed target depends on the UI. No other intent and
 not the published package links Kumihimo. `ost renderer view` and `ost renderer viewport` request

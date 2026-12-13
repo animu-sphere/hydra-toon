@@ -51,9 +51,8 @@ namespace {
 using toon_lending::Require;
 
 constexpr int kSkip = 77;
-// The clear colour behind the avatar, linear RGB; the renderer's own
-// background is transparent, so its product is the foreground alone.
-constexpr Toon::Float3 kBackground{0.05F, 0.10F, 0.15F};
+// The renderer's own background is transparent, so its product is the
+// foreground alone; the Inspector's background colour is the clear behind it.
 
 void Check(VkResult result, const char* operation) {
   if (result != VK_SUCCESS) {
@@ -82,9 +81,6 @@ struct Arguments {
   std::string measure;  // Output JSON of a scripted measurement run.
   std::uint32_t frames = 240;
   std::uint32_t warmup = 60;
-  // The label face; empty picks the one beside the executable. "none" draws
-  // every label with placeholder glyphs.
-  std::string font;
   // A folder of .kumihimo views to compose instead of the embedded ones.
   std::string views;
 };
@@ -109,14 +105,13 @@ Arguments Parse(int argc, char** argv) {
     else if (argument == "--measure") arguments.measure = value();
     else if (argument == "--frames") arguments.frames = number();
     else if (argument == "--warmup") arguments.warmup = number();
-    else if (argument == "--font") arguments.font = value();
     else if (argument == "--views") arguments.views = value();
     else Require(false, "unknown argument " + argument);
   }
   Require(!arguments.shaders.empty() && !arguments.kumihimo_shaders.empty() &&
               !arguments.stage.empty(),
       "usage: toon-kumihimo-host --shaders DIR --kumihimo-shaders DIR --stage FILE "
-      "[--samples N] [--width W] [--height H] [--readback] [--font FILE|none] "
+      "[--samples N] [--width W] [--height H] [--readback] "
       "[--views DIR] [--smoke DIR | "
       "--measure FILE [--frames N] [--warmup N]]");
   Require(arguments.smoke.empty() || arguments.measure.empty(),
@@ -124,26 +119,6 @@ Arguments Parse(int argc, char** argv) {
   Require(arguments.width > 0 && arguments.height > 0 && arguments.frames > 0,
       "the extent and --frames must be non-zero");
   return arguments;
-}
-
-// The label face's bytes: --font, else Noto Sans beside the executable;
-// none when it is absent or "none" is asked for.
-std::vector<std::byte> ReadFont(const std::string& requested) {
-  if (requested == "none") return {};
-  std::filesystem::path path = requested;
-  if (path.empty()) {
-    wchar_t module[MAX_PATH];
-    const DWORD length = GetModuleFileNameW(nullptr, module, MAX_PATH);
-    path = std::filesystem::path(std::wstring(module, length)).parent_path() /
-           "kumihimo-fonts" / "NotoSans-Regular.ttf";
-    if (!std::filesystem::exists(path)) return {};
-  }
-  std::ifstream file(path, std::ios::binary | std::ios::ate);
-  Require(file.good(), "cannot open " + path.string());
-  std::vector<std::byte> bytes(static_cast<std::size_t>(file.tellg()));
-  file.seekg(0);
-  file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-  return bytes;
 }
 
 std::vector<std::uint32_t> ReadSpirv(const std::filesystem::path& path) {
@@ -253,8 +228,9 @@ struct Readback {
 class App {
 public:
   explicit App(const Arguments& arguments)
-      : arguments_(arguments), panel_(ReadFont(arguments.font), arguments.views) {
+      : arguments_(arguments), panel_(arguments.samples, arguments.views) {
     handoff_ = !arguments.readback;
+    samples_ = arguments.samples;
   }
 
   // Separate from construction, so the destructor also cleans up after a
@@ -590,14 +566,32 @@ private:
     draws_ = Toon::ExtractDrawList(snapshot);
   }
 
-  void CreateRenderers() {
+  // The scene renderer at `samples_`. The handoff renderer has no sample
+  // count of its own to change, so an MSAA change creates it again.
+  void CreateSceneRenderer() {
     Toon::FrameStatus status = Toon::FrameStatus::Fail;
     std::string error;
     renderer_ = Toon::CreateHandoffRenderer(host_->Lend(),
-        Toon::SceneShadersIn(arguments_.shaders), status, error,
-        {arguments_.samples});
+        Toon::SceneShadersIn(arguments_.shaders), status, error, {samples_});
     Require(renderer_ != nullptr, error);
     Require(renderer_->SetBackground({Toon::BackgroundMode::Transparent, {}}, error), error);
+  }
+
+  // After WaitFrame: the old renderer's slots leave Kumihimo before their
+  // views go, and its teardown waits for the host's release values.
+  void RecreateSceneRenderer(std::uint32_t samples) {
+    for (const auto& [key, slot] : slot_handles_) {
+      Check(kumihimo_->unbind_image({slot.handle}), "unbind old slot");
+    }
+    slot_handles_.clear();
+    handoff_width_ = handoff_height_ = 0;
+    renderer_.reset();
+    samples_ = samples;
+    CreateSceneRenderer();
+  }
+
+  void CreateRenderers() {
+    CreateSceneRenderer();
 
     const std::filesystem::path directory = arguments_.kumihimo_shaders;
     kumihimo_vertex_ = ReadSpirv(directory / "primitive.vertex.spv");
@@ -1067,6 +1061,7 @@ private:
     double frame_ms = 0;
     double render_ms = 0;
     Toon::ColorProduct product;  // The frame's product, when captured.
+    Toon::Float3 background;     // The clear colour behind it, linear RGB.
     std::vector<std::uint8_t> presented;
   };
 
@@ -1099,6 +1094,8 @@ private:
     // The Inspector's controls, applied as the native viewport applies its
     // overlay's: per-frame values of the draw list.
     const auto settings = panel_.settings();
+    if (settings.samples != samples_) RecreateSceneRenderer(settings.samples);
+    result.background = settings.background;
     draws_.outlines = settings.outlines;
     draws_.shadows = settings.shadows;
     draws_.mmd_self_shadow = settings.mmd_self_shadow;
@@ -1156,8 +1153,9 @@ private:
     panel_state_.lights = draws_.lights.size();
     panel_state_.outline_draws = statistics.outline_draws;
     panel_state_.shadow_caster_draws = statistics.shadow_caster_draws;
+    // A renderer created again for a new MSAA count starts its counts at zero.
     const auto count = [](toon_kumihimo::UploadCount& count, std::uint64_t session) {
-      count.last = session - count.session;
+      count.last = session >= count.session ? session - count.session : session;
       count.session = session;
     };
     count(panel_state_.topology, statistics.topology_uploads);
@@ -1177,7 +1175,7 @@ private:
     panel_state_.release_waits = ring.release_waits;
     panel_state_.validation = host_->validation();
     panel_state_.validation_messages = host_->messages().count;
-    // The Inspector's text, its real-font runs as images of atlas pages.
+    // The Inspector's Inter and JetBrains Mono runs as images of atlas pages.
     const auto glyphs = panel_.Prepare(scale_, {kAtlasHandles});
     Check(vkResetCommandBuffer(commands_, 0), "vkResetCommandBuffer");
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -1186,7 +1184,7 @@ private:
     if (!handoff) RecordUpload(color_);
     RecordAtlas(glyphs.pages);
     VkClearValue clear{};
-    clear.color = {{kBackground.x, kBackground.y, kBackground.z, 1.0F}};
+    clear.color = {{result.background.x, result.background.y, result.background.z, 1.0F}};
     VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     pass.renderPass = pass_;
     pass.framebuffer = framebuffers_[index];
@@ -1316,7 +1314,7 @@ private:
       excluded.y1 = pixel(bounds.origin.y + bounds.size.height, extent_.height, 2);
       const bool bgra = format_ == VK_FORMAT_B8G8R8A8_SRGB;
       const auto comparison = toon_kumihimo::CompareComposite(frame.presented, extent_.width,
-          extent_.height, bgra, frame.product, kBackground, scene_pixels_, excluded);
+          extent_.height, bgra, frame.product, frame.background, scene_pixels_, excluded);
       const std::string file = (std::filesystem::path(arguments_.smoke) /
           (std::to_string(++number) + "-" + name + ".ppm")).string();
       toon_kumihimo::WritePpm(file, frame.presented, extent_.width, extent_.height, bgra);
@@ -1426,6 +1424,19 @@ private:
     compare("readback");
     click_switch();
     compare("handoff-again");
+    // The MSAA radio recreates the handoff renderer at the chosen count, and
+    // the recreated renderer's frames still composite exactly.
+    const std::uint32_t initial_samples = samples_;
+    const char* other = initial_samples == 1 ? "msaa-option-x4" : "msaa-option-x1";
+    click(other);
+    (void)Drawn(false);
+    Require(samples_ != initial_samples && renderer_->statistics().samples == samples_,
+        "the MSAA option did not recreate the scene renderer");
+    compare("msaa-switched");
+    click(("msaa-option-x" + std::to_string(initial_samples)).c_str());
+    (void)Drawn(false);
+    Require(samples_ == initial_samples, "the MSAA option did not restore the sample count");
+    compare("msaa-restored");
     const POINT canceled = center("switch");
     const auto clicks = switch_clicks_;
     SendMessageW(window_, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(canceled.x, canceled.y));
@@ -1554,6 +1565,7 @@ private:
   std::unique_ptr<Toon::viewport::OrbitCamera> camera_;
   Toon::DrawList draws_;
   std::unique_ptr<Toon::HandoffRenderer> renderer_;
+  std::uint32_t samples_ = 4;  // What renderer_ was created with.
   Toon::ColorProduct color_;
   Toon::DepthProduct depth_;
   std::uint64_t generation_ = 0;

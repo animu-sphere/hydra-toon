@@ -719,8 +719,7 @@ and [98](../reports/renderer/98-2026-10-25-handoff-stage-2.md) record the
 baseline and the handoff beside it.
 
 The Kumihimo host of policy §9, `toon-kumihimo-host`, is built by its own
-intent, which fetches Kumihimo v0.7.0 (formerly Tessera) at the pinned
-release commit:
+intent, which fetches Kumihimo v0.8.0 at the pinned release commit:
 
 ```sh
 ost build --profile lookdev --intent kumihimo-usd --jobs auto
@@ -731,57 +730,57 @@ An existing `tessera-usd` build directory is not reused: the intent, its
 option `TOON_ENABLE_KUMIHIMO` and Kumihimo's own `KUMIHIMO_` options are new
 names, so configure afresh.
 
-With `TOON_KUMIHIMO_FONTS` (on by default) the host shapes numbers and
-attribute names with a real font through Kumihimo's fonts module, which needs
-HarfBuzz 10.2.0 and FreeType 2.13.3 installed. Configure finds them through
-`CMAKE_PREFIX_PATH`, or in the vcpkg classic-mode `x64-windows` tree of
-`VCPKG_ROOT`. The first configure caches that root as `TOON_VCPKG_ROOT`,
-because `ost` runs later configures in a clean environment:
-
-```powershell
-vcpkg install harfbuzz freetype --triplet x64-windows
-$env:VCPKG_ROOT = 'C:\path\to\vcpkg'
-ost build --profile lookdev --intent kumihimo-usd --jobs auto
-```
-
-Without them, configure stops. To keep placeholder glyphs everywhere, set
-`-DTOON_KUMIHIMO_FONTS=OFF` in the build directory. The two DLLs are copied
-beside the host and its test.
+Text needs nothing installed. Kumihimo's builtin shaper shapes attribute names
+in Inter and values in JetBrains Mono. Both fonts are compiled into the host,
+and their SIL OFL 1.1 texts are copied to `kumihimo-fonts/` beside it. The
+title, section headings, buttons and help text keep Kumihimo's placeholder
+face. Kumihimo's tools are built too, so `kumihimo_view` checks the views
+before the panel builds, and a mistake in a view fails the build at its line
+and column.
 
 The host opens a dedicated scene pane beside a resizable, scrollable
 Inspector, following `toon-viewport`'s Telemetry window. Its UI is written in
 `.kumihimo` views (`adapters/kumihimo/views/`), embedded at build time and
-mounted in Kumihimo's `authoring::Runtime`: a SplitPane, the Inspector with
-View, Lighting and Statistics tabs, the Inspector's scrollbar and the camera
-toolbar. Each tab does the following:
+mounted in Kumihimo's `authoring::Runtime`:
 
-- **View**: outlines, shadows, MMD self-shadow and MMD morph tints, plus the
-  shadow resolution, depth and normal bias and filter radius.
-- **Lighting**: scene lights, direct and ambient strength, and the material
-  view.
-- **Statistics**: the frame-interval plot, frame timing, draws, uploads (last
-  frame and session) and session counters.
+- `workspace.kumihimo`: a SplitPane, the Inspector with its collapsing
+  sections and scrollbar, and the scene pane, an `ExternalTextureView` whose
+  overlay is the camera toolbar.
+- `theme.kumihimo`: its colour tokens and named styles.
 
-The settings apply to the next frame's `DrawList`. The renderer produces the
-scene pane's physical extent and aspect ratio, not the whole window:
+The Inspector shows the scene, device, target and frame summary, then these
+sections:
+
+- **Rendering** (open at start): MSAA x1/x2/x4/x8, outlines, shadows, MMD
+  self-shadow and MMD morph tints.
+- **Background**: a colour picker for the clear colour behind the scene.
+- **Shadow views** (open at start): the shadow statistics, resolution, depth
+  and normal bias, filter radius, and Reset.
+- **Lighting and material**: scene lights, the key-light direction (X, Y, Z),
+  direct and ambient strength, the material view, and Reset.
+- **Frame**: the frame-interval plot and frame timing.
+- **Draws**, **Uploads** (last frame and session per kind) and **Session**
+  counters.
+
+The settings apply to the next frame's `DrawList`. A different MSAA count
+recreates the scene renderer at that count. The renderer produces the scene
+pane's physical extent and aspect ratio, not the whole window:
 
 ```sh
 toon-kumihimo-host --shaders <build>/backend/vulkan/shaders \
   --kumihimo-shaders <build>/adapters/kumihimo/kumihimo-shaders --stage <stage.usd> \
-  [--font <file.ttf>|none] [--views <dir>]
+  [--samples N] [--views <dir>]
 ```
 
-`--font` names the label face. The default is
-`kumihimo-fonts/NotoSans-Regular.ttf` beside the executable, Kumihimo's
-OFL-1.1 Noto Sans fixture, copied there with its licence. `none` keeps
-placeholder glyphs. The title, headings, tabs and buttons always use Kumihimo's
-placeholder face. `--views` loads the `.kumihimo` files from a folder instead
-of the embedded copies, so you can edit the layout without rebuilding.
+`--samples` sets the initial MSAA count. `--views` loads the `.kumihimo` files
+from a folder instead of the embedded copies, so you can edit the layout
+without rebuilding.
 
 | Input | Operation |
 | --- | --- |
 | Inspector's Switch path, or Space | Toggle GPU handoff / CPU readback |
-| Inspector tabs, checkboxes, sliders, dropdowns, Reset buttons | Switch section / change or reset the next frame's render settings |
+| Section headers | Expand / collapse a section |
+| Radio options, checkboxes, sliders, colour picker, X/Y/Z fields, dropdown, Reset buttons | Change or reset the next frame's render settings |
 | Reset toolbar button, or F | Reset the camera to the framed scene |
 | Toolbar + / - | Dolly in / out |
 | Right drag / middle drag in the scene | Orbit / pan |
@@ -803,27 +802,25 @@ Inspector offset; the scrollbar does not page on track clicks.
 
 This remains an opt-in, non-installed GPU handoff host, not a replacement for
 `toon-viewport` or its ImGui controls. It does not have Open File yet, nor the
-MSAA, background, key direction, animation, morph, material and skeleton
-controls, the timing tables or the shadow-view previews. Kumihimo #378–#387
-track the view elements and features those need. Scene editing, runtime
-playback and localization are not part of this UI slice.
+animation, morph, material, avatar-runtime and skeleton sections, the timing
+tables or the shadow-view previews. Kumihimo #419–#423 track what building
+these sections showed missing upstream. Scene editing, runtime playback and
+localization are not part of this UI slice.
 
 `--smoke <dir>` instead runs a scripted check under validation, comparing
 the presented scene region outside the toolbar with the CPU composite of its
-product through camera controls, divider dragging, window resize and both
-paths. It also checks native keyboard activation, a scrollbar thumb drag,
-UI/camera input isolation and capture cancellation. CTest registers 1x and 4x
-MSAA smokes plus the window-free `toon-kumihimo-panel`
-layout/input/comparison contract.
+product through camera controls, divider dragging, window resize, both
+paths and an MSAA change that recreates the renderer. It also checks native
+keyboard activation, a scrollbar thumb drag, UI/camera input isolation and
+capture cancellation. CTest registers 1x and 4x MSAA smokes plus the
+window-free `toon-kumihimo-panel` layout/input/comparison contract.
 
 `--measure <file> [--frames N] [--warmup N]` writes both paths' timings as JSON,
 presenting without vsync. Its `width`/`height` remain the window extent;
 `render_width`/`render_height` identify the scene product extent. Readback byte
 counts include both color and depth on the CPU path. `--width`, `--height` and
-`--samples` set the window and MSAA. [Report 124](../reports/renderer/124-2026-12-12-kumihimo-v070.md)
-records the current pin, and
-[report 125](../reports/renderer/125-2026-12-12-kumihimo-views-fonts.md)
-records the views and fonts and their checks.
+`--samples` set the window and MSAA. [Report 126](../reports/renderer/126-2026-12-13-kumihimo-v080.md)
+records the current pin, fonts and sections and their checks.
 
 ## Late evaluated input and latency
 

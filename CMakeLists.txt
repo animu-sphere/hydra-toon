@@ -47,10 +47,6 @@ option(TOON_VRM_RUNTIME_VIEWPORT "Build the optional live VRM motion/spring view
 # The Kumihimo example host (GPU handoff policy §9): Win32, with the Hydra
 # adapter and the Vulkan backend; fetches a pinned Kumihimo. Never installed.
 option(TOON_ENABLE_KUMIHIMO "Build the Kumihimo example host" OFF)
-# Real-font text in the Kumihimo host through Kumihimo's fonts module, which
-# needs HarfBuzz 10.2.0 and FreeType 2.13.3 already installed. Off, the host
-# draws every label with Kumihimo's placeholder glyphs.
-option(TOON_KUMIHIMO_FONTS "Shape the Kumihimo host's labels with a real font" ON)
 option(TOON_AVATAR_RUNTIME_PROVIDERS
   "Build the Hydra host check over real usd-avatar-runtime VRM providers" OFF)
 option(TOON_MMD_UV_PROVIDER_TEST
