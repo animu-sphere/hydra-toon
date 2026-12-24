@@ -21,6 +21,13 @@ view Workspace {
     input handle: float
     input scrollbar_hovered: bool
     input scrollbar_focused: bool
+    input animated: bool
+    input time_slider: bool
+    input play_label: string
+    input time_start: float
+    input time_end: float
+    input time_line: string
+    input syncs: string
     binding sidebar: float
     binding rendering_open: bool
     binding background_section_open: bool
@@ -52,6 +59,10 @@ view Workspace {
     binding ambient_strength: float
     binding material_view: string
     binding material_view_open: bool
+    binding animation_open: bool
+    binding time: float
+    binding speed: float
+    binding loop: bool
     command toon.switch_path
     command toon.reset_camera
     command toon.zoom_in
@@ -59,6 +70,10 @@ view Workspace {
     command toon.reset_shadows
     command toon.reset_lighting
     command toon.scroll
+    command toon.play
+    command toon.seek_start
+    command toon.step_back
+    command toon.step_forward
     HorizontalSplitPane {
         id: "workspace"
         style: Workspace
@@ -80,8 +95,8 @@ view Workspace {
                 Text { style: Muted  text: "Lookdev viewport" }
                 Grid {
                     id: "identity"
-                    columns: auto 1fr
-                    auto_rows: auto
+                    grid_columns: auto 1fr
+                    grid_auto_rows: auto
                     column_gap: 12
                     row_gap: 4
                     Text { style: Attribute  text: "Scene" }
@@ -140,8 +155,8 @@ view Workspace {
                         Column {
                             style: Section
                             Grid {
-                                columns: auto 1fr
-                                auto_rows: auto
+                                grid_columns: auto 1fr
+                                grid_auto_rows: auto
                                 column_gap: 12
                                 row_gap: 4
                                 for row in shadow_rows {
@@ -173,17 +188,24 @@ view Workspace {
                         Column {
                             style: Section
                             Checkbox { id: "scene-lights"  style: Setting  label: "Use scene lights"  checked: bind(scene_lights) }
-                            VectorInput {
-                                id: "key-direction"
-                                style: Setting
-                                font: mono
-                                label: "Key direction"
-                                min: -1
-                                max: 1
-                                step: 0.05
-                                Component { key: "x"  label: "X"  draft: bind(key_x_draft)  value: bind(key_x) }
-                                Component { key: "y"  label: "Y"  draft: bind(key_y_draft)  value: bind(key_y) }
-                                Component { key: "z"  label: "Z"  draft: bind(key_z_draft)  value: bind(key_z) }
+                            // The vector's own label is hidden, so its boxed
+                            // components share the Inspector's width under
+                            // this one; the hidden label still names it.
+                            Column {
+                                gap: 4
+                                Text { style: Setting  text: "Key direction" }
+                                VectorInput {
+                                    id: "key-direction"
+                                    style: Vector
+                                    font: mono
+                                    label: "Key direction"
+                                    min: -1
+                                    max: 1
+                                    step: 0.05
+                                    Component { key: "x"  label: "X"  draft: bind(key_x_draft)  value: bind(key_x) }
+                                    Component { key: "y"  label: "Y"  draft: bind(key_y_draft)  value: bind(key_y) }
+                                    Component { key: "z"  label: "Z"  draft: bind(key_z_draft)  value: bind(key_z) }
+                                }
                             }
                             Slider { id: "direct-strength"  style: Setting  label: "Direct strength"  value: bind(direct_strength)  min: 0  max: 4  step: 0.25 }
                             Slider { id: "ambient-strength"  style: Setting  label: "Ambient strength"  value: bind(ambient_strength)  min: 0  max: 4  step: 0.25 }
@@ -204,6 +226,38 @@ view Workspace {
                         }
                     }
                     Section {
+                        key: "animation"
+                        label: "Animation"
+                        expanded: bind(animation_open)
+                        Column {
+                            style: Section
+                            if animated {
+                                // The placeholder face has no angle brackets,
+                                // so the steps read -1 and +1.
+                                Row {
+                                    gap: 4
+                                    flex_wrap: wrap
+                                    Button { id: "animation-play"  style: Button  label: play_label  on activate: toon.play }
+                                    Button { id: "animation-start"  style: Button  label: "Start"  on activate: toon.seek_start }
+                                    Button { id: "animation-step-back"  style: Button  label: "Step -1"  on activate: toon.step_back }
+                                    Button { id: "animation-step-forward"  style: Button  label: "Step +1"  on activate: toon.step_forward }
+                                }
+                                // Whole time codes: a decimal Slider shows only
+                                // the stops of its range, so the exact time is
+                                // the line below it.
+                                if time_slider {
+                                    Slider { id: "animation-time"  style: Setting  label: "Time code"  value: bind(time)  min: time_start  max: time_end  step: 1 }
+                                }
+                                Text { id: "animation-time-line"  style: Value  text: time_line }
+                                Slider { id: "animation-speed"  style: Setting  label: "Speed"  value: bind(speed)  min: 0.25  max: 4  step: 0.25 }
+                                Checkbox { id: "animation-loop"  style: Setting  label: "Loop"  checked: bind(loop) }
+                            } else {
+                                Text { style: Muted  text: "Open a stage with an authored time range" }
+                            }
+                            Text { id: "animation-syncs"  style: Value  text: syncs }
+                        }
+                    }
+                    Section {
                         key: "frame"
                         label: "Frame"
                         expanded: bind(frame_open)
@@ -211,8 +265,8 @@ view Workspace {
                             style: Section
                             LinePlot { id: "frame-plot"  font: mono  label: "Frame interval"  series: frame_series  unit: "ms"  area_width: 200  area_height: 48 }
                             Grid {
-                                columns: auto 1fr
-                                auto_rows: auto
+                                grid_columns: auto 1fr
+                                grid_auto_rows: auto
                                 column_gap: 12
                                 row_gap: 4
                                 for row in frame_rows {
@@ -227,8 +281,8 @@ view Workspace {
                         label: "Draws"
                         expanded: bind(draws_open)
                         Grid {
-                            columns: auto 1fr
-                            auto_rows: auto
+                            grid_columns: auto 1fr
+                            grid_auto_rows: auto
                             column_gap: 12
                             row_gap: 4
                             for row in draw_rows {
@@ -243,13 +297,13 @@ view Workspace {
                         expanded: bind(uploads_open)
                         Table {
                             id: "uploads"
-                            style: Value
+                            style: Counts
                             label: "Uploads"
                             rows: upload_rows
                             row_key: "key"
                             TableColumn { key: "name"  label: "Kind" }
                             TableColumn { key: "last"  label: "Last"  width: 56 }
-                            TableColumn { key: "session"  label: "Session"  width: 64 }
+                            TableColumn { key: "session"  label: "Session"  width: 72 }
                         }
                     }
                     Section {
@@ -257,8 +311,8 @@ view Workspace {
                         label: "Session"
                         expanded: bind(session_open)
                         Grid {
-                            columns: auto 1fr
-                            auto_rows: auto
+                            grid_columns: auto 1fr
+                            grid_auto_rows: auto
                             column_gap: 12
                             row_gap: 4
                             for row in session_rows {
@@ -279,8 +333,8 @@ view Workspace {
                 focused: scrollbar_focused
             }
         }
-        // The scene: the host draws its frame here, and the camera toolbar
-        // floats over its top left corner.
+        // The scene: the host binds each frame's image to the "scene" slot,
+        // and the camera toolbar floats over its top left corner.
         ExternalTextureView {
             id: "scene"
             label: "Scene"

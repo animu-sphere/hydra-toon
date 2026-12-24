@@ -1,15 +1,18 @@
-// The workspace's look: theme tokens and the named styles its elements take.
-// Titles, headings, tabs and buttons keep Kumihimo's placeholder face; names
-// of measurements and settings use Inter ("ui") and their values JetBrains
-// Mono ("mono"), both compiled into Kumihimo. The host registers the three
-// font names.
+// The workspace's look: the styles its elements take, over Kumihimo's widget
+// looks. The host gives Kumihimo's dark palette as the theme, which the
+// widgets read and which supplies the tokens below; their defaults are the
+// same dark values, for tools that load the views without the host. Titles,
+// headings and buttons keep Kumihimo's placeholder face; names of
+// measurements and settings use Inter ("ui") and their values JetBrains Mono
+// ("mono"), both compiled into Kumihimo. The host registers the three font
+// names.
 
-token accent: color = #2F4A80
-token accent_hover: color = #3E5E9B
-token panel: color = #181C26
-token text: color = #E1E6F0
-token muted: color = #9BA8BE
-token edge: color = #3E485A
+token surface: color = #18181B
+token control: color = #2A2A2F
+token control_hover: color = #34343B
+token text: color = #F4F4F5
+token text_secondary: color = #A1A1AA
+token accent: color = #A5A6FF
 
 style Workspace {
     font: placeholder
@@ -19,7 +22,7 @@ style Workspace {
 }
 
 style InspectorPane {
-    background: token(panel)
+    background: token(surface)
 }
 
 style Inspector {
@@ -33,12 +36,12 @@ style Title {
 }
 
 style Muted {
-    color: token(muted)
+    color: token(text_secondary)
 }
 
 style Attribute {
     font: ui
-    color: token(muted)
+    color: token(text_secondary)
 }
 
 style Value {
@@ -49,12 +52,11 @@ style Sections {
     gap: 4
     part header {
         padding: 4 6
-        background: #222838
+        background: token(control)
         corner_radius: 4
-        hover { background: #2A3246 }
+        hover { background: token(control_hover) }
     }
-    part marker { font: mono  color: #A0BEF0 }
-    part label { color: #A0BEF0 }
+    part label { color: token(accent) }
     part panel { padding: 8 0 4 0 }
 }
 
@@ -66,24 +68,30 @@ style Section {
 style Setting {
     font: ui
     part value { font: mono }
-    part marker { font: mono }
 }
 
+// A vector under a label of its own: its label is hidden, since Kumihimo
+// keeps it in one row with the boxed components.
+style Vector {
+    part label { display: none }
+}
+
+// Buttons keep Kumihimo's look in the workspace's face and size.
 style Button {
-    padding: 6 10
-    border: 1
-    border_color: #5A78B4
-    corner_radius: 4
-    background: token(accent)
-    hover { background: token(accent_hover) }
-    active { background: #203664 }
-    focus { border_color: #E1EBFF }
+    font: placeholder
+    font_size: 13
+}
+
+// The uploads table: monospaced counts under the label face's headers.
+style Counts {
+    font: mono
+    part header_label { font: ui }
 }
 
 style Toolbar {
     margin: 8
     padding: 4
     gap: 4
-    background: rgba(0.094, 0.11, 0.149, 0.9)
+    background: rgba(0.094, 0.094, 0.106, 0.9)
     corner_radius: 6
 }

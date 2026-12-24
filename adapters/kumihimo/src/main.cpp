@@ -12,6 +12,7 @@
 #include "compare.hpp"
 #include "lending_host.hpp"
 #include "panel.hpp"
+#include "playback.hpp"
 #include "stage_scene.hpp"
 
 #include <pxr/usd/usd/stage.h>
@@ -453,7 +454,25 @@ private:
         if (camera_)
           camera_->Dolly(-1);
         break;
+      // The transport, as the native viewport's Animation section drives it:
+      // a seek or step pauses, and the clock restarts on every change.
+      case toon_kumihimo::PanelAction::TogglePlayback:
+        playback_.SetPlaying(!playback_.playing());
+        break;
+      case toon_kumihimo::PanelAction::SeekStart:
+        playback_.Seek(playback_.start());
+        break;
+      case toon_kumihimo::PanelAction::StepBack:
+        playback_.Step(-1);
+        break;
+      case toon_kumihimo::PanelAction::StepForward:
+        playback_.Step(1);
+        break;
+      case toon_kumihimo::PanelAction::Seek:
+        playback_.Seek(panel_.seek_time());
+        break;
       }
+      playback_clock_ = Toon::SteadyNanoseconds();
     }
   }
 
@@ -561,9 +580,32 @@ private:
     scene_ = std::make_unique<toon_stage::Scene>(stage);
     panel_state_.scene = std::filesystem::path(arguments_.stage).filename().string();
     const Toon::FrameSnapshot snapshot = scene_->Sync();
+    ++hydra_syncs_;
     camera_ = std::make_unique<Toon::viewport::OrbitCamera>(scene_->up);
     camera_->Frame(Toon::viewport::SceneBounds(snapshot));
     draws_ = Toon::ExtractDrawList(snapshot);
+    // Paused at the start, so scripted runs see the same frames.
+    if (scene_->animated) {
+      playback_.Reset(scene_->start, scene_->end, scene_->codes_per_second, scene_->start);
+    } else {
+      playback_.Reset(0, 0, 0, 0);
+    }
+    synced_time_ = playback_.time();
+    playback_clock_ = Toon::SteadyNanoseconds();
+  }
+
+  // Advances the transport by the time since the last frame and evaluates
+  // the stage at a new time code: one Hydra sync and a new draw list, whose
+  // per-frame settings Frame sets again.
+  void Animate() {
+    const std::int64_t now = Toon::SteadyNanoseconds();
+    playback_.Advance(static_cast<double>(now - playback_clock_) / 1e9);
+    playback_clock_ = now;
+    if (!playback_.available() || playback_.time() == synced_time_) return;
+    synced_time_ = playback_.time();
+    scene_->SetTime(synced_time_);
+    draws_ = Toon::ExtractDrawList(scene_->Sync());
+    ++hydra_syncs_;
   }
 
   // The scene renderer at `samples_`. The handoff renderer has no sample
@@ -1074,12 +1116,22 @@ private:
     if (swapchain_ == VK_NULL_HANDLE) return result;
     const kumihimo::Size logical{
         LogicalLength(extent_.width, scale_), LogicalLength(extent_.height, scale_)};
+    Animate();
+    panel_state_.animated = playback_.available();
+    panel_state_.playing = playback_.playing();
+    panel_state_.time = playback_.time();
+    panel_state_.start = playback_.start();
+    panel_state_.end = playback_.end();
+    panel_state_.codes_per_second = playback_.codes_per_second();
+    panel_state_.hydra_syncs = hydra_syncs_;
     panel_.Update(panel_state_, logical);
-    scene_pixels_ = Pixels(panel_.viewport());
-    const std::uint32_t width = scene_pixels_.x1 - scene_pixels_.x0;
-    const std::uint32_t height = scene_pixels_.y1 - scene_pixels_.y0;
-    if (width == 0 || height == 0)
-      return result;
+    // The scene pane's request sizes the product: one texel per physical
+    // pixel of its content box.
+    const auto request = panel_.SceneRequest(scale_);
+    if (!request) return result;
+    scene_pixels_ = Pixels(request->content);
+    const std::uint32_t width = request->extent.width;
+    const std::uint32_t height = request->extent.height;
     WaitFrame();
     std::uint32_t index = 0;
     const VkResult acquired = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX,
@@ -1095,6 +1147,8 @@ private:
     // overlay's: per-frame values of the draw list.
     const auto settings = panel_.settings();
     if (settings.samples != samples_) RecreateSceneRenderer(settings.samples);
+    playback_.SetSpeed(settings.playback_speed);
+    playback_.SetLoop(settings.loop);
     result.background = settings.background;
     draws_.outlines = settings.outlines;
     draws_.shadows = settings.shadows;
@@ -1132,6 +1186,9 @@ private:
       handle = upload_.handle;
     }
     result.render_ms = Milliseconds(render_start, Toon::SteadyNanoseconds());
+    // The avatar is a premultiplied image in the scene pane, over the clear
+    // colour and under the toolbar.
+    panel_.BindScene({handle}, {width, height});
 
     const auto& statistics = renderer_->statistics();
     panel_state_.handoff = handoff;
@@ -1193,16 +1250,8 @@ private:
     pass.pClearValues = &clear;
     vkCmdBeginRenderPass(commands_, &pass, VK_SUBPASS_CONTENTS_INLINE);
     kumihimo_->set_target({commands_, extent_});
-    kumihimo::UiDrawList list;
-    // The avatar first, as it is: a premultiplied image over the clear colour.
-    const kumihimo::Rect scene_rect{
-        {static_cast<float>(scene_pixels_.x0) / scale_,
-            static_cast<float>(scene_pixels_.y0) / scale_},
-        {static_cast<float>(width) / scale_, static_cast<float>(height) / scale_}};
-    list.commands.push_back(kumihimo::DrawImage{scene_rect, {handle}});
-    const auto& ui = glyphs.draw_list.commands;
-    list.commands.insert(list.commands.end(), ui.begin(), ui.end());
-    Check(kumihimo_->submit({kumihimo_frame_ + 1, logical, scale_}, list), "Kumihimo submit");
+    Check(kumihimo_->submit({kumihimo_frame_ + 1, logical, scale_}, glyphs.draw_list),
+        "Kumihimo submit");
     ++kumihimo_frame_;
     vkCmdEndRenderPass(commands_);
     if (capture) RecordCapture(images_[index]);
@@ -1437,6 +1486,33 @@ private:
     (void)Drawn(false);
     Require(samples_ == initial_samples, "the MSAA option did not restore the sample count");
     compare("msaa-restored");
+    // The Animation section's transport: wheel its Step button into view,
+    // step to the next time code, which syncs Hydra once, compare that frame,
+    // and return to the start.
+    const auto reveal = [&](const char* id, int notches) {
+      const auto inspector = panel_.bounds("inspector");
+      for (int step = 0; step < 64; ++step) {
+        const auto box = panel_.bounds(id);
+        if (box.origin.y >= inspector.origin.y &&
+            box.origin.y + box.size.height <= inspector.origin.y + inspector.size.height)
+          return;
+        SendMessageW(window_, WM_MOUSEWHEEL, MAKEWPARAM(0, notches * WHEEL_DELTA),
+            MAKELPARAM(wheel.x, wheel.y));
+      }
+      throw std::runtime_error(std::string("the inspector did not reveal ") + id);
+    };
+    Require(playback_.available() && playback_.time() == playback_.start() && !playback_.playing(),
+        "the stage must start paused at its first time code");
+    const std::uint64_t syncs = hydra_syncs_;
+    reveal("animation-step-forward", -1);
+    click("animation-step-forward");
+    Require(playback_.time() == playback_.start() + 1 && hydra_syncs_ == syncs + 1,
+        "Step did not evaluate the next time code");
+    compare("animation-stepped");
+    click("animation-start");
+    Require(playback_.time() == playback_.start() && hydra_syncs_ == syncs + 2,
+        "Start did not return to the first time code");
+    reveal("switch", 1);
     const POINT canceled = center("switch");
     const auto clicks = switch_clicks_;
     SendMessageW(window_, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(canceled.x, canceled.y));
@@ -1562,6 +1638,10 @@ private:
   std::uint64_t switch_clicks_ = 0;
 
   std::unique_ptr<toon_stage::Scene> scene_;
+  Toon::viewport::Playback playback_;
+  std::int64_t playback_clock_ = 0;
+  double synced_time_ = 0;
+  std::uint64_t hydra_syncs_ = 0;
   std::unique_ptr<Toon::viewport::OrbitCamera> camera_;
   Toon::DrawList draws_;
   std::unique_ptr<Toon::HandoffRenderer> renderer_;

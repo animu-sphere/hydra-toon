@@ -39,7 +39,8 @@ kumihimo_add_documents(toon-kumihimo-panel ROOT views FILES views/workspace.kumi
 
 add_executable(toon-kumihimo-host
   src/main.cpp
-  ../viewport/src/camera.cpp)
+  ../viewport/src/camera.cpp
+  ../viewport/src/playback.cpp)
 toon_configure_warnings(toon-kumihimo-host)
 target_include_directories(toon-kumihimo-host PRIVATE
   "${PROJECT_SOURCE_DIR}/adapters/hydra2/tests"

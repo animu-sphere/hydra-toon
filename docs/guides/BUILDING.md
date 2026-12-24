@@ -719,7 +719,7 @@ and [98](../reports/renderer/98-2026-10-25-handoff-stage-2.md) record the
 baseline and the handoff beside it.
 
 The Kumihimo host of policy §9, `toon-kumihimo-host`, is built by its own
-intent, which fetches Kumihimo v0.8.0 at the pinned release commit:
+intent, which fetches Kumihimo v0.9.0 at the pinned release commit:
 
 ```sh
 ost build --profile lookdev --intent kumihimo-usd --jobs auto
@@ -745,8 +745,10 @@ mounted in Kumihimo's `authoring::Runtime`:
 
 - `workspace.kumihimo`: a SplitPane, the Inspector with its collapsing
   sections and scrollbar, and the scene pane, an `ExternalTextureView` whose
-  overlay is the camera toolbar.
-- `theme.kumihimo`: its colour tokens and named styles.
+  overlay is the camera toolbar. The host binds each frame's scene image to
+  its `scene` slot.
+- `theme.kumihimo`: the named styles, over Kumihimo's widget looks. The host
+  gives Kumihimo's dark palette as the theme.
 
 The Inspector shows the scene, device, target and frame summary, then these
 sections:
@@ -758,12 +760,20 @@ sections:
   and normal bias, filter radius, and Reset.
 - **Lighting and material**: scene lights, the key-light direction (X, Y, Z),
   direct and ambient strength, the material view, and Reset.
+- **Animation** (open at start): Play/Pause, Start, Step -1 and Step +1, the
+  time code, speed and loop, and the Hydra sync count. A stage without an
+  authored time range shows a note instead. The stage opens paused at its
+  first time code.
 - **Frame**: the frame-interval plot and frame timing.
 - **Draws**, **Uploads** (last frame and session per kind) and **Session**
   counters.
 
 The settings apply to the next frame's `DrawList`. A different MSAA count
-recreates the scene renderer at that count. The renderer produces the scene
+recreates the scene renderer at that count. A new time code syncs Hydra once
+and extracts a new draw list. A seek or a step pauses playback, as in
+`toon-viewport`. The Time code slider moves in whole codes and appears only
+when the range has from 1 to 10000 of them; the line under it gives the
+exact time. Speed runs from 0.25x to 4x. The renderer produces the scene
 pane's physical extent and aspect ratio, not the whole window:
 
 ```sh
@@ -781,6 +791,7 @@ without rebuilding.
 | Inspector's Switch path, or Space | Toggle GPU handoff / CPU readback |
 | Section headers | Expand / collapse a section |
 | Radio options, checkboxes, sliders, colour picker, X/Y/Z fields, dropdown, Reset buttons | Change or reset the next frame's render settings |
+| Animation buttons, Time code and Speed sliders, Loop | Drive playback |
 | Reset toolbar button, or F | Reset the camera to the framed scene |
 | Toolbar + / - | Dolly in / out |
 | Right drag / middle drag in the scene | Orbit / pan |
@@ -789,6 +800,7 @@ without rebuilding.
 | Drag the divider | Resize the Inspector |
 | Tab / Shift+Tab, Enter | Focus controls / activate the focused control |
 | Arrows, Home / End with divider focused | Adjust the split / reach its limits |
+| Arrows, Home / End with a slider focused | Step the slider / reach its limits |
 | Up / Down, Home / End with the scrollbar focused | Scroll the Inspector by a step / to its ends |
 | Escape | Cancel a divider or scrollbar drag; otherwise close the window |
 
@@ -802,15 +814,19 @@ Inspector offset; the scrollbar does not page on track clicks.
 
 This remains an opt-in, non-installed GPU handoff host, not a replacement for
 `toon-viewport` or its ImGui controls. It does not have Open File yet, nor the
-animation, morph, material, avatar-runtime and skeleton sections, the timing
-tables or the shadow-view previews. Kumihimo #419–#423 track what building
-these sections showed missing upstream. Scene editing, runtime playback and
-localization are not part of this UI slice.
+morph, material, avatar-runtime and skeleton sections, the timing tables or
+the shadow-view previews. Kumihimo #506–#508 track what building these
+sections showed missing upstream. Each frame's Inspector update grows with the
+sections open (about 2.7 ms all closed, 11.6 ms all open; report 127), which
+#509 and #510 track. Space switches the path here rather than
+playing. Scene editing, avatar runtime playback and localization are not part
+of this UI slice.
 
 `--smoke <dir>` instead runs a scripted check under validation, comparing
 the presented scene region outside the toolbar with the CPU composite of its
 product through camera controls, divider dragging, window resize, both
-paths and an MSAA change that recreates the renderer. It also checks native
+paths, an MSAA change that recreates the renderer, and a step to the next
+time code that syncs Hydra once. It also checks native
 keyboard activation, a scrollbar thumb drag, UI/camera input isolation and
 capture cancellation. CTest registers 1x and 4x MSAA smokes plus the
 window-free `toon-kumihimo-panel` layout/input/comparison contract.
@@ -819,8 +835,10 @@ window-free `toon-kumihimo-panel` layout/input/comparison contract.
 presenting without vsync. Its `width`/`height` remain the window extent;
 `render_width`/`render_height` identify the scene product extent. Readback byte
 counts include both color and depth on the CPU path. `--width`, `--height` and
-`--samples` set the window and MSAA. [Report 126](../reports/renderer/126-2026-12-13-kumihimo-v080.md)
-records the current pin, fonts and sections and their checks.
+`--samples` set the window and MSAA. [Report 127](../reports/renderer/127-2026-12-22-kumihimo-v090.md)
+records the current pin, the scene binding, the palette and the Animation
+section and their checks; [report 126](../reports/renderer/126-2026-12-13-kumihimo-v080.md)
+the fonts and the other sections.
 
 ## Late evaluated input and latency
 
