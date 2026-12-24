@@ -9,6 +9,7 @@
 
 #include <kumihimo/input/event.hpp>
 #include <kumihimo/render/draw_list.hpp>
+#include <kumihimo/render/external_texture.hpp>
 #include <kumihimo/style/style_sheet.hpp>
 #include <kumihimo/ui/runtime.hpp>
 
@@ -46,6 +47,15 @@ struct PanelState {
   bool gpu_timing = false;
   double gpu_ms = 0;
   std::uint64_t readback_bytes = 0;
+  // Animation: the stage's authored time range, when it has one, the time
+  // code shown and the Hydra syncs that evaluated a time.
+  bool animated = false;
+  bool playing = false;
+  double time = 0;
+  double start = 0;
+  double end = 0;
+  double codes_per_second = 24;
+  std::uint64_t hydra_syncs = 0;
   // Shadow views, as OffscreenStatistics counts them.
   std::uint32_t shadow_views = 0;
   std::uint32_t shadow_unviewed = 0;
@@ -84,12 +94,21 @@ struct RenderSettings {
   bool mmd_morph_tints = false;
   Toon::ShadowSettings shadow_settings;
   Toon::LightingDebug lighting;
+  // Playback, which the host's transport applies before advancing.
+  double playback_speed = 1;
+  bool loop = true;
 };
 
 enum class PanelAction { SwitchPath,
   ResetCamera,
   ZoomIn,
-  ZoomOut };
+  ZoomOut,
+  TogglePlayback,
+  SeekStart,
+  StepBack,
+  StepForward,
+  // The time code Slider moved: seek to seek_time().
+  Seek };
 
 class Panel {
 public:
@@ -105,6 +124,14 @@ public:
   [[nodiscard]] std::vector<PanelAction> Dispatch(const kumihimo::InputEvent& event);
 
   [[nodiscard]] RenderSettings settings() const;
+  // The time code the Slider holds, which a Seek action asks for.
+  [[nodiscard]] double seek_time() const;
+  // What the scene pane needs from the renderer at `scale`: its content box
+  // and the texels that cover it. Nothing while the pane has no area.
+  [[nodiscard]] std::optional<kumihimo::ExternalTextureRequest> SceneRequest(float scale) const;
+  // Shows `image` in the scene pane, under its toolbar, from the next paint
+  // on; the host binds each frame's image before painting it.
+  void BindScene(kumihimo::ImageHandle image, kumihimo::TextureExtent extent);
   [[nodiscard]] const kumihimo::UiDrawList& paint() const;
   // paint() with its Inter and JetBrains Mono text lowered to images of
   // atlas pages whose handles start at `first`.
@@ -134,12 +161,12 @@ private:
   void Settle();
 
   Text text_;
-  kumihimo::StyleSheet sheet_;
+  // Kumihimo's dark palette, which the widgets' looks and the views' tokens
+  // read.
+  kumihimo::Theme theme_;
   std::unique_ptr<kumihimo::authoring::Runtime> runtime_;
   std::unique_ptr<Names> names_;
   std::vector<PanelAction> requested_;
-  // Owners of the key direction's drafts after the first three.
-  std::uint64_t next_owner_ = 4;
   std::deque<double> intervals_;
   std::optional<kumihimo::Point> pointer_;
   // The last dispatched event's time, for the panel's own cancel events.

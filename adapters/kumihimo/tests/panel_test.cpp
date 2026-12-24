@@ -102,6 +102,32 @@ void PanelContract() {
   Require(event(Activate{}) == std::vector{PanelAction::ResetCamera},
       "Tab must reach the viewport toolbar");
 
+  // Animation: the transport's buttons request their actions, the time code
+  // Slider requests a seek to its stop, and the host's own time updates
+  // request nothing.
+  state.animated = true;
+  state.start = 1;
+  state.end = 3;
+  state.time = 1;
+  panel.Update(state, size);
+  focus("animation-step-forward", FocusNext{});
+  Require(event(Activate{}) == std::vector{PanelAction::StepForward},
+      "Step +1 must request a step");
+  focus("animation-time", FocusNext{});
+  Require(event(Navigate{Direction::right}) == std::vector{PanelAction::Seek} &&
+              panel.seek_time() == 2,
+      "the time code Slider must request a seek to its next stop");
+  state.time = 2.5;
+  panel.Update(state, size);
+  Require(panel.seek_time() == 3, "the Slider must show the nearest whole time code");
+  state.playing = true;
+  state.time = 2.75;
+  panel.Update(state, size);
+  Require(event(PointerMove{{1}, {800, 400}}).empty(),
+      "the host's own time updates must not request a seek");
+  state.animated = false;
+  panel.Update(state, size);
+
   for (const float scale : {1.0F, 1.25F, 1.5F, 2.0F}) {
     size = {640 / scale, 360 / scale};
     panel.Update(state, size);

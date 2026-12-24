@@ -15,6 +15,18 @@ version has a record in [docs/releases/](docs/releases/README.md).
   The generated consumer probe includes shared channel names across sources/actors
   and nonidentity clock mappings.
 
+- `toon-kumihimo-host` moves to Kumihimo v0.9.0 and gains the Animation
+  section of `toon-viewport`'s Telemetry window: Play/Pause, Start, steps,
+  time code, speed and loop over the viewport's playback transport, with one
+  Hydra sync per new time code. The stage opens paused at its first time
+  code. The scene image is now painted by the scene pane's
+  `ExternalTextureView` under the camera toolbar, and the widgets take
+  Kumihimo's dark palette. Arrow keys now step a focused slider. Renderer
+  report 127 records the checks; Kumihimo #419–#423 were resolved by v0.9.0,
+  and #506–#508 track what this slice still needs. The Inspector's runtime
+  update is most of a frame (about 27 µs a node); #509 and #510 ask
+  Kumihimo for incremental updates and lazily composed collapsed sections.
+
 - `toon-kumihimo-host` moves to Kumihimo v0.8.0 and builds its UI from
   `.kumihimo` views on Kumihimo's `authoring::Runtime`, checked by
   `kumihimo_view` at build time. The Inspector follows `toon-viewport`'s

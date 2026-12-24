@@ -4,7 +4,8 @@
 #include "embedded_views.hpp"
 
 #include <kumihimo/input/pointer.hpp>
-#include <kumihimo/input/text_edit.hpp>
+#include <kumihimo/style/color.hpp>
+#include <kumihimo/style/widget_tokens.hpp>
 #include <kumihimo/ui/view_source.hpp>
 
 #include <algorithm>
@@ -25,10 +26,6 @@ namespace ui = kumihimo::authoring;
 
 constexpr std::size_t kIntervals = 120;
 constexpr float kSidebar = 300.0F;
-
-constexpr kumihimo::Color Rgb(int r, int g, int b, float a = 1) {
-  return {r / 255.0F, g / 255.0F, b / 255.0F, a};
-}
 
 template <class T>
 T Require(kumihimo::Result<T> result, const char* operation) {
@@ -90,34 +87,25 @@ std::uint32_t Samples(const std::string& key) {
 }
 
 // The ColorPicker edits sRGB-encoded HSV; the renderer clears in linear RGB.
-double Encode(double linear) {
-  return linear <= 0.0031308 ? 12.92 * linear : 1.055 * std::pow(linear, 1.0 / 2.4) - 0.055;
-}
-
-float Decode(float encoded) {
-  return encoded <= 0.04045F ? encoded / 12.92F : std::pow((encoded + 0.055F) / 1.055F, 2.4F);
-}
-
 kumihimo::HsvColor Hsv(Toon::Float3 linear) {
-  const double r = Encode(linear.x), g = Encode(linear.y), b = Encode(linear.z);
-  const double high = std::max({r, g, b}), low = std::min({r, g, b}), range = high - low;
-  double hue = 0;
-  if (range > 0) {
-    hue = high == r ? std::fmod((g - b) / range, 6.0) : high == g ? (b - r) / range + 2 : (r - g) / range + 4;
-    hue *= 60;
-    if (hue < 0) hue += 360;
-  }
-  return {hue, high > 0 ? range / high : 0.0, high};
+  const auto encode = [](float value) {
+    return static_cast<float>(kumihimo::linear_to_srgb(value));
+  };
+  return kumihimo::to_hsv({encode(linear.x), encode(linear.y), encode(linear.z), 1});
 }
 
 Toon::Float3 Linear(const kumihimo::HsvColor& hsv) {
   const auto color = kumihimo::to_color(hsv);
-  return {Decode(color.r), Decode(color.g), Decode(color.b)};
+  const auto decode = [](float value) {
+    return static_cast<float>(kumihimo::srgb_to_linear(value));
+  };
+  return {decode(color.r), decode(color.g), decode(color.b)};
 }
 
-// A NumberInput's draft: a single-line edit state of its own `owner`.
-kumihimo::TextEditState Draft(std::uint64_t owner, float value) {
-  return Require(kumihimo::make_text_edit_state(owner, Format("%.2f", static_cast<double>(value))),
+// A NumberInput's draft: a single-line edit state with an owner of its own,
+// which the runtime numbers.
+kumihimo::TextEditState Draft(ui::Runtime& runtime, float value) {
+  return Require(runtime.text_edit_state(Format("%.2f", static_cast<double>(value))),
       "key direction draft rejected");
 }
 
@@ -176,13 +164,24 @@ struct Panel::Names {
         key_x(r.state<float>("key_x", Toon::LightingDebug{}.key_direction.x)),
         key_y(r.state<float>("key_y", Toon::LightingDebug{}.key_direction.y)),
         key_z(r.state<float>("key_z", Toon::LightingDebug{}.key_direction.z)),
-        key_x_draft(r.state<kumihimo::TextEditState>("key_x_draft", Draft(1, Toon::LightingDebug{}.key_direction.x))),
-        key_y_draft(r.state<kumihimo::TextEditState>("key_y_draft", Draft(2, Toon::LightingDebug{}.key_direction.y))),
-        key_z_draft(r.state<kumihimo::TextEditState>("key_z_draft", Draft(3, Toon::LightingDebug{}.key_direction.z))),
+        key_x_draft(r.state<kumihimo::TextEditState>("key_x_draft", Draft(r, Toon::LightingDebug{}.key_direction.x))),
+        key_y_draft(r.state<kumihimo::TextEditState>("key_y_draft", Draft(r, Toon::LightingDebug{}.key_direction.y))),
+        key_z_draft(r.state<kumihimo::TextEditState>("key_z_draft", Draft(r, Toon::LightingDebug{}.key_direction.z))),
         direct_strength(r.state<float>("direct_strength", 1.0F)),
         ambient_strength(r.state<float>("ambient_strength", 1.0F)),
         material_view(r.state<std::string>("material_view", "surface")),
-        material_view_open(r.state<bool>("material_view_open", false)) {}
+        material_view_open(r.state<bool>("material_view_open", false)),
+        animated(r.state<bool>("animated", false)),
+        time_slider(r.state<bool>("time_slider", false)),
+        play_label(r.state<std::string>("play_label", "Play")),
+        time_start(r.state<float>("time_start", 0.0F)),
+        time_end(r.state<float>("time_end", 1.0F)),
+        time_line(r.state<std::string>("time_line", "")),
+        syncs(r.state<std::string>("syncs", "")),
+        animation_open(r.state<bool>("animation_open", true)),
+        time(r.state<float>("time", 0.0F)),
+        speed(r.state<float>("speed", 1.0F)),
+        loop(r.state<bool>("loop", true)) {}
 
   kumihimo::Signal<std::string> scene, device, mode, path, summary;
   kumihimo::Signal<std::vector<ui::ViewRecord>> frame_rows, shadow_rows, draw_rows, upload_rows,
@@ -205,33 +204,20 @@ struct Panel::Names {
   kumihimo::Signal<float> direct_strength, ambient_strength;
   kumihimo::Signal<std::string> material_view;
   kumihimo::Signal<bool> material_view_open;
+  kumihimo::Signal<bool> animated, time_slider;
+  kumihimo::Signal<std::string> play_label;
+  kumihimo::Signal<float> time_start, time_end;
+  kumihimo::Signal<std::string> time_line, syncs;
+  kumihimo::Signal<bool> animation_open;
+  kumihimo::Signal<float> time, speed;
+  kumihimo::Signal<bool> loop;
 };
 
-Panel::Panel(std::uint32_t samples, std::filesystem::path views) {
-  // The views style themselves (theme.kumihimo). The divider's handle and
-  // the uploads table's header are nodes the widgets generate under IDs,
-  // which only the host's sheet reaches.
-  using S = kumihimo::StyleSelector;
-  const auto rule = [&](S selector, auto declare) {
-    kumihimo::StyleDeclarations values;
-    declare(values);
-    sheet_.rules.push_back({std::move(selector), values});
-  };
-  rule(S::of_id("workspace-handle"), [](auto& s) {
-    s.border = kumihimo::Edges{1, 1, 1, 1};
-    s.border_color = Rgb(62, 72, 90);
-  });
-  rule(S::of_id("workspace-handle", {.focus = true}), [](auto& s) {
-    s.border_color = Rgb(225, 235, 255);
-  });
-  // A view's Table cannot style its header, whose generated cells keep a
-  // light background: dark text keeps their labels readable.
-  for (const char* column : {"uploads-column-name", "uploads-column-last", "uploads-column-session"}) {
-    rule(S::of_id(column), [](auto& s) { s.color = Rgb(24, 28, 38); });
-  }
-
+Panel::Panel(std::uint32_t samples, std::filesystem::path views) : theme_(kumihimo::dark_theme()) {
+  // The views style everything they show (theme.kumihimo), and the widgets
+  // they compose read the theme's tokens, so the host gives no sheet.
   runtime_ = std::make_unique<ui::Runtime>(ui::RuntimeOptions{
-      .viewport = {640, 360}, .text = &text_, .sheet = &sheet_});
+      .viewport = {640, 360}, .text = &text_, .theme = &theme_});
   for (const auto& [name, font] : Text::fonts()) runtime_->font(name, font);
   names_ = std::make_unique<Names>(*runtime_, samples);
   const auto command = [&](const char* id, const char* label, std::function<void(ui::Change&)> run) {
@@ -245,6 +231,10 @@ Panel::Panel(std::uint32_t samples, std::filesystem::path views) {
   command("toon.reset_camera", "Reset camera", request(PanelAction::ResetCamera));
   command("toon.zoom_in", "Zoom in", request(PanelAction::ZoomIn));
   command("toon.zoom_out", "Zoom out", request(PanelAction::ZoomOut));
+  command("toon.play", "Play or pause", request(PanelAction::TogglePlayback));
+  command("toon.seek_start", "Go to start", request(PanelAction::SeekStart));
+  command("toon.step_back", "Step back", request(PanelAction::StepBack));
+  command("toon.step_forward", "Step forward", request(PanelAction::StepForward));
   command("toon.reset_shadows", "Reset shadow settings", [this](ui::Change& change) {
     const Toon::ShadowSettings defaults;
     change.set(names_->shadow_resolution, std::string("r2048"));
@@ -259,9 +249,9 @@ Panel::Panel(std::uint32_t samples, std::filesystem::path views) {
     change.set(names_->key_y, defaults.key_direction.y);
     change.set(names_->key_z, defaults.key_direction.z);
     // New drafts, of owners the earlier ones never had.
-    change.set(names_->key_x_draft, Draft(next_owner_++, defaults.key_direction.x));
-    change.set(names_->key_y_draft, Draft(next_owner_++, defaults.key_direction.y));
-    change.set(names_->key_z_draft, Draft(next_owner_++, defaults.key_direction.z));
+    change.set(names_->key_x_draft, Draft(*runtime_, defaults.key_direction.x));
+    change.set(names_->key_y_draft, Draft(*runtime_, defaults.key_direction.y));
+    change.set(names_->key_z_draft, Draft(*runtime_, defaults.key_direction.z));
     change.set(names_->direct_strength, defaults.direct_scale);
     change.set(names_->ambient_strength, defaults.ambient_scale);
     change.set(names_->material_view, std::string("surface"));
@@ -340,6 +330,20 @@ void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
     ui::PlotSeries interval{"interval", "Host frame", {}, {0.45F, 0.7F, 1.0F, 1.0F}};
     for (const double value : intervals_) interval.values.emplace_back(value);
     change.set(n.frame_series, std::vector<ui::PlotSeries>{std::move(interval)});
+    // The time code Slider shows whole codes of a range that has from one
+    // to the Slider's 10000 stops; the line gives the exact time.
+    const double codes = state.end - state.start;
+    const bool whole = state.animated && codes >= 1 && codes <= 10000 &&
+                       state.start == std::floor(state.start) && codes == std::floor(codes);
+    change.set(n.animated, state.animated);
+    change.set(n.time_slider, whole);
+    change.set(n.play_label, std::string(state.playing ? "Pause" : "Play"));
+    change.set(n.time_start, static_cast<float>(whole ? state.start : 0.0));
+    change.set(n.time_end, static_cast<float>(whole ? state.end : 1.0));
+    change.set(n.time, static_cast<float>(whole ? std::clamp(std::round(state.time), state.start, state.end) : 0.0));
+    change.set(n.time_line, Format("%.3f of %g to %g, %g codes/s", state.time, state.start,
+        state.end, state.codes_per_second));
+    change.set(n.syncs, Format("Hydra syncs: %llu", static_cast<unsigned long long>(state.hydra_syncs)));
     change.set(n.handle, handle);
     change.set(n.min_inspector, std::min(176.0F, available * 0.55F));
     change.set(n.min_scene, std::min(96.0F, available * 0.45F));
@@ -399,7 +403,22 @@ std::vector<PanelAction> Panel::Dispatch(const kumihimo::InputEvent& event) {
       event.data);
   requested_.clear();
   time_ = event.timestamp;
-  Take(runtime_->dispatch(event, source), "workspace input failed");
+  const float shown = names_->time.read();
+  // An arrow key reaches the focused control first, such as a Slider, which
+  // steps by keys; one that no control takes moves focus as Navigate.
+  bool consumed = false;
+  if (const auto* navigate = std::get_if<kumihimo::Navigate>(&event.data)) {
+    using D = kumihimo::Direction;
+    const auto key = navigate->direction == D::left ? kumihimo::Key::left
+                   : navigate->direction == D::right ? kumihimo::Key::right
+                   : navigate->direction == D::up    ? kumihimo::Key::up
+                                                     : kumihimo::Key::down;
+    consumed = Require(runtime_->dispatch({event.timestamp, kumihimo::KeyDown{key, {}, navigate->repeat}}, source),
+        "workspace input failed").consumed;
+  }
+  if (!consumed) Take(runtime_->dispatch(event, source), "workspace input failed");
+  // Only input moves the Slider between the host's updates.
+  if (names_->time.read() != shown) requested_.push_back(PanelAction::Seek);
   Settle();
   return std::exchange(requested_, {});
 }
@@ -422,7 +441,27 @@ RenderSettings Panel::settings() const {
   settings.lighting.ambient_scale = n.ambient_strength.read();
   settings.lighting.key_direction = {n.key_x.read(), n.key_y.read(), n.key_z.read()};
   settings.lighting.material = MaterialView(n.material_view.read());
+  settings.playback_speed = n.speed.read();
+  settings.loop = n.loop.read();
   return settings;
+}
+
+double Panel::seek_time() const {
+  return names_->time.read();
+}
+
+std::optional<kumihimo::ExternalTextureRequest> Panel::SceneRequest(float scale) const {
+  const auto requests = Require(runtime_->external_texture_requests(scale),
+      "workspace texture requests failed");
+  for (const auto& request : requests) {
+    if (request.name == "scene" && request.extent.width > 0 && request.extent.height > 0)
+      return request;
+  }
+  return std::nullopt;
+}
+
+void Panel::BindScene(kumihimo::ImageHandle image, kumihimo::TextureExtent extent) {
+  Take(runtime_->bind_external_textures({{"scene", image, extent}}), "scene binding rejected");
 }
 
 const kumihimo::UiDrawList& Panel::paint() const {
