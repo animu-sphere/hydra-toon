@@ -5,9 +5,12 @@
 // input; the panel supplies their states, measurements and commands.
 #pragma once
 
+#include "skeleton_debug.hpp"
+#include "telemetry.hpp"
 #include "text.hpp"
 
 #include <kumihimo/input/event.hpp>
+#include <kumihimo/inspection/profiling.hpp>
 #include <kumihimo/render/draw_list.hpp>
 #include <kumihimo/render/external_texture.hpp>
 #include <kumihimo/style/style_sheet.hpp>
@@ -35,6 +38,8 @@ struct UploadCount {
 // What the Inspector shows; the host fills it each frame.
 struct PanelState {
   std::string scene;
+  // Why the last Open File failed; empty after a stage opened.
+  std::string open_error;
   std::string device;
   bool handoff = true;
   std::uint64_t frame = 0;
@@ -78,6 +83,56 @@ struct PanelState {
   std::uint64_t release_waits = 0;
   bool validation = false;
   std::uint32_t validation_messages = 0;
+  // The scene's evaluated values, which the Morphs section lists and edits;
+  // null when there is no scene. Read during Update only.
+  const Toon::FrameSnapshot* scene_values = nullptr;
+  // The host's timing tables, as the native CPU, GPU and Latency tables
+  // show them: one summary per row, refreshed a few times a second. The
+  // rows are set again only when `timing_revision` changes.
+  struct TimingRow {
+    std::string key;
+    std::string name;
+    Toon::viewport::Summary summary;
+  };
+  std::uint64_t timing_revision = 0;
+  std::vector<TimingRow> cpu_timing;
+  std::vector<TimingRow> gpu_timing_rows;
+  std::vector<TimingRow> latency_timing;
+  // The stage's skeletons at the shown time, which the host reads only while
+  // wants_skeletons(); null otherwise.
+  const std::vector<Toon::viewport::SkeletonDebug>* skeletons = nullptr;
+};
+
+// What the Skeleton section asks the host to draw over the scene: bones and
+// joints when shown, every joint's name or only the highlighted one's.
+struct SkeletonView {
+  bool show = false;
+  bool labels = false;
+  std::string skeleton;  // The highlighted joint's skeleton path, or empty.
+  std::string joint;     // The highlighted joint's name, or empty.
+};
+
+// A transient morph weight override the Morphs section asks for, as the
+// native viewport's overlay asks: the mesh's whole weights, or nothing to
+// release the override and follow the scene again.
+struct MorphEdit {
+  Toon::MeshId mesh = 0;
+  std::optional<std::vector<float>> weights;
+  bool operator==(const MorphEdit&) const = default;
+};
+
+// A transient material override the Materials section asks for: the
+// material's whole values, or nothing to release the override.
+struct MaterialEdit {
+  Toon::MaterialId material = 0;
+  std::optional<Toon::ToonMaterial> values;
+};
+
+// The overrides the Inspector asked for since the host last took them.
+struct SceneEdits {
+  std::vector<MorphEdit> morphs;
+  std::vector<MaterialEdit> materials;
+  [[nodiscard]] bool empty() const { return morphs.empty() && materials.empty(); }
 };
 
 // The render settings the Inspector's controls hold, applied to each frame's
@@ -108,14 +163,21 @@ enum class PanelAction { SwitchPath,
   StepBack,
   StepForward,
   // The time code Slider moved: seek to seek_time().
-  Seek };
+  Seek,
+  // Open File: the host shows its file dialog.
+  OpenFile };
+
+// Which Inspector sections start open: the native viewport's choice, none or
+// all. A measurement compares them.
+enum class Sections { standard, closed, open };
 
 class Panel {
 public:
   // `samples` is the MSAA the host starts with. `views` names a folder
   // holding workspace.kumihimo and the files it imports; empty composes the
   // sources embedded at build time.
-  explicit Panel(std::uint32_t samples = 4, std::filesystem::path views = {});
+  explicit Panel(std::uint32_t samples = 4, std::filesystem::path views = {},
+      Sections sections = Sections::standard);
   ~Panel();
   Panel(const Panel&) = delete;
   Panel& operator=(const Panel&) = delete;
@@ -124,8 +186,14 @@ public:
   [[nodiscard]] std::vector<PanelAction> Dispatch(const kumihimo::InputEvent& event);
 
   [[nodiscard]] RenderSettings settings() const;
+  // Whether a text field has focus, which takes typed characters and the
+  // editing keys instead of the host's shortcuts.
+  [[nodiscard]] bool editing() const;
   // The time code the Slider holds, which a Seek action asks for.
   [[nodiscard]] double seek_time() const;
+  // The overrides asked for since the last call; the host applies them to
+  // its scene before the next Update.
+  [[nodiscard]] SceneEdits TakeEdits();
   // What the scene pane needs from the renderer at `scale`: its content box
   // and the texels that cover it. Nothing while the pane has no area.
   [[nodiscard]] std::optional<kumihimo::ExternalTextureRequest> SceneRequest(float scale) const;
@@ -133,9 +201,23 @@ public:
   // on; the host binds each frame's image before painting it.
   void BindScene(kumihimo::ImageHandle image, kumihimo::TextureExtent extent);
   [[nodiscard]] const kumihimo::UiDrawList& paint() const;
+  // The runtime's profile of its updates, recorded only while on. Off by
+  // default; it reads no clock while off.
+  void Profile(bool on);
+  [[nodiscard]] kumihimo::ProfilingSnapshot profile() const;
   // paint() with its Inter and JetBrains Mono text lowered to images of
   // atlas pages whose handles start at `first`.
   [[nodiscard]] kumihimo::GlyphAtlasFrame Prepare(float scale, kumihimo::ImageHandle first);
+  // Skeleton: whether the host should read the stage's skeletons (the
+  // section is open or bones are shown), and what to draw over the scene.
+  [[nodiscard]] bool wants_skeletons() const;
+  [[nodiscard]] SkeletonView skeleton_view() const;
+  // Commands painted over the scene image, under the toolbar, clipped to the
+  // scene pane, from the next Prepare on; logical units.
+  void SetSceneOverlay(std::vector<kumihimo::DrawCommand> overlay);
+  // A text run in the label face at `origin` (its top left), for overlays.
+  [[nodiscard]] std::optional<kumihimo::DrawGlyphRun> Label(
+      std::string_view text, kumihimo::Point origin, kumihimo::Color color);
 
   [[nodiscard]] kumihimo::Rect bounds(const char* id) const;
   [[nodiscard]] kumihimo::Rect viewport() const {
@@ -164,15 +246,46 @@ private:
   // Kumihimo's dark palette, which the widgets' looks and the views' tokens
   // read.
   kumihimo::Theme theme_;
+  // Records the runtime's updates for a measurement; outlives the runtime.
+  std::unique_ptr<kumihimo::FrameProfiler> profiler_;
   std::unique_ptr<kumihimo::authoring::Runtime> runtime_;
   std::unique_ptr<Names> names_;
   std::vector<PanelAction> requested_;
   std::deque<double> intervals_;
+  std::uint64_t timing_revision_ = 0;
   std::optional<kumihimo::Point> pointer_;
   // The last dispatched event's time, for the panel's own cancel events.
   std::chrono::microseconds time_{0};
   PanelState state_;
   kumihimo::Size size_{};
+  // Morphs: the mesh the section edits, the weights the scene last showed it
+  // with and whether they were an override.
+  std::optional<Toon::MeshId> morph_mesh_;
+  std::vector<float> morph_weights_;
+  std::vector<Toon::MeshId> morph_overridden_;
+  // Materials: the material the section shows, the values its MToon fields
+  // last showed and the material they edit.
+  std::optional<Toon::MaterialId> material_;
+  bool material_editable_ = false;
+  std::vector<float> material_shown_;
+  Toon::ToonMaterial material_base_;
+  std::vector<Toon::MaterialId> material_overridden_;
+  // Skeleton: the paths the section lists, the one it shows and the
+  // overlay the host built.
+  std::vector<std::string> skeleton_paths_;
+  std::optional<std::string> skeleton_;
+  std::vector<std::string> joint_names_;
+  std::vector<kumihimo::DrawCommand> overlay_;
+  kumihimo::ImageHandle scene_image_{};
+  SceneEdits edits_;
+  // Brings the Skeleton section in line with `skeletons`.
+  void SkeletonRecords(const std::vector<Toon::viewport::SkeletonDebug>* skeletons,
+      kumihimo::authoring::Change& change);
+  // Brings the Morphs section's records and selection in line with `scene`.
+  void MorphRecords(const Toon::FrameSnapshot* scene, kumihimo::authoring::Change& change);
+  // Brings the Materials section in line with `scene`; drafts of values the
+  // scene changed are seeded again, others keep what is being typed.
+  void MaterialRecords(const Toon::FrameSnapshot* scene, kumihimo::authoring::Change& change);
 };
 
 } // namespace toon_kumihimo

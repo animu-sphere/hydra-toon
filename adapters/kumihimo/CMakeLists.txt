@@ -29,7 +29,7 @@ add_library(toon-kumihimo-panel STATIC
   src/compare.cpp
   "${embedded_views}")
 toon_configure_warnings(toon-kumihimo-panel)
-target_include_directories(toon-kumihimo-panel PUBLIC src
+target_include_directories(toon-kumihimo-panel PUBLIC src "${PROJECT_SOURCE_DIR}/adapters/viewport/src"
   PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(toon-kumihimo-panel PUBLIC
   kumihimo::core kumihimo::fonts_builtin kumihimo::default_fonts Toon::RenderWorld)
@@ -40,15 +40,18 @@ kumihimo_add_documents(toon-kumihimo-panel ROOT views FILES views/workspace.kumi
 add_executable(toon-kumihimo-host
   src/main.cpp
   ../viewport/src/camera.cpp
-  ../viewport/src/playback.cpp)
+  ../viewport/src/hydra_scene.cpp
+  ../viewport/src/playback.cpp
+  ../viewport/src/skeleton_debug.cpp
+  ../viewport/src/telemetry.cpp)
 toon_configure_warnings(toon-kumihimo-host)
 target_include_directories(toon-kumihimo-host PRIVATE
   "${PROJECT_SOURCE_DIR}/adapters/hydra2/tests"
   "${PROJECT_SOURCE_DIR}/adapters/viewport/src"
   "${PROJECT_SOURCE_DIR}/validation")
 target_link_libraries(toon-kumihimo-host PRIVATE
-  toon-kumihimo-panel toon-hydra2-runtime usdImaging usdGeom usd Toon::Vulkan Vulkan::Vulkan
-  kumihimo::vulkan)
+  toon-kumihimo-panel toon-hydra2-runtime usdImaging usdSkel usdGeom usd Toon::RenderExtraction
+  Toon::Vulkan Vulkan::Vulkan kumihimo::vulkan ole32)
 target_compile_features(toon-kumihimo-host PRIVATE cxx_std_20)
 target_compile_definitions(toon-kumihimo-host PRIVATE NOMINMAX
   _SILENCE_CXX20_OLD_SHARED_PTR_ATOMIC_SUPPORT_DEPRECATION_WARNING)

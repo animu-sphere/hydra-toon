@@ -12,10 +12,10 @@
 #include "compare.hpp"
 #include "lending_host.hpp"
 #include "panel.hpp"
+#include "hydra_scene.hpp"
 #include "playback.hpp"
-#include "stage_scene.hpp"
+#include "telemetry.hpp"
 
-#include <pxr/usd/usd/stage.h>
 
 #include <kumihimo/vulkan/renderer.hpp>
 
@@ -24,6 +24,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
+#include <shobjidl.h>
 
 #include <vulkan/vulkan_win32.h>
 
@@ -45,7 +46,6 @@
 #include <string>
 #include <vector>
 
-PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
 
@@ -84,6 +84,8 @@ struct Arguments {
   std::uint32_t warmup = 60;
   // A folder of .kumihimo views to compose instead of the embedded ones.
   std::string views;
+  // Which Inspector sections start open.
+  toon_kumihimo::Sections sections = toon_kumihimo::Sections::standard;
 };
 
 Arguments Parse(int argc, char** argv) {
@@ -107,13 +109,21 @@ Arguments Parse(int argc, char** argv) {
     else if (argument == "--frames") arguments.frames = number();
     else if (argument == "--warmup") arguments.warmup = number();
     else if (argument == "--views") arguments.views = value();
+    else if (argument == "--sections") {
+      const std::string sections = value();
+      Require(sections == "default" || sections == "closed" || sections == "open",
+          "--sections is default, closed or open");
+      arguments.sections = sections == "closed" ? toon_kumihimo::Sections::closed
+                         : sections == "open"   ? toon_kumihimo::Sections::open
+                                                : toon_kumihimo::Sections::standard;
+    }
     else Require(false, "unknown argument " + argument);
   }
   Require(!arguments.shaders.empty() && !arguments.kumihimo_shaders.empty() &&
               !arguments.stage.empty(),
       "usage: toon-kumihimo-host --shaders DIR --kumihimo-shaders DIR --stage FILE "
       "[--samples N] [--width W] [--height H] [--readback] "
-      "[--views DIR] [--smoke DIR | "
+      "[--views DIR] [--sections default|closed|open] [--smoke DIR | "
       "--measure FILE [--frames N] [--warmup N]]");
   Require(arguments.smoke.empty() || arguments.measure.empty(),
       "--smoke and --measure are separate runs");
@@ -172,6 +182,37 @@ struct Series {
   }
 };
 
+// The runtime's profile of a run's updates: how many it recorded and
+// accepted, the largest presentation, and each stage that ran, nearest-rank
+// milliseconds over the updates it ran in.
+void WriteProfile(std::ostream& out, const kumihimo::ProfilingSnapshot& profile) {
+  std::size_t accepted = 0;
+  std::uint64_t nodes = 0;
+  std::uint64_t layout_passes = 0;
+  for (const auto& frame : profile.frames) {
+    if (frame.outcome == kumihimo::FrameOutcome::accepted) ++accepted;
+    nodes = std::max(nodes, frame.counter(kumihimo::WorkCounter::nodes).value_or(0));
+    layout_passes += frame.counter(kumihimo::WorkCounter::layout_passes).value_or(0);
+  }
+  const auto ms = [](const std::optional<std::uint64_t>& value) {
+    return value ? static_cast<double>(*value) / 1e6 : 0.0;
+  };
+  out << "\"ui_profile\": {\"updates\": " << profile.frames.size() << ", \"accepted\": " << accepted
+      << ", \"nodes\": " << nodes << ", \"layout_passes\": " << layout_passes
+      << ", \"total_ms\": {\"p50\": " << ms(profile.total.median) << ", \"p95\": " << ms(profile.total.p95)
+      << "}, \"stages_ms\": {";
+  bool first = true;
+  for (std::size_t stage = 0; stage < kumihimo::cpu_stage_count; ++stage) {
+    const auto& summary = profile.inclusive[stage];
+    if (summary.available == 0) continue;
+    out << (first ? "" : ", ") << '"' << kumihimo::to_string(kumihimo::CpuStage(stage))
+        << "\": {\"runs\": " << summary.available << ", \"p50\": " << ms(summary.median)
+        << ", \"p95\": " << ms(summary.p95) << '}';
+    first = false;
+  }
+  out << "}}";
+}
+
 std::string Escape(const std::string& text) {
   std::string escaped;
   for (const char c : text) {
@@ -229,7 +270,7 @@ struct Readback {
 class App {
 public:
   explicit App(const Arguments& arguments)
-      : arguments_(arguments), panel_(arguments.samples, arguments.views) {
+      : arguments_(arguments), panel_(arguments.samples, arguments.views, arguments.sections) {
     handoff_ = !arguments.readback;
     samples_ = arguments.samples;
   }
@@ -238,7 +279,8 @@ public:
   // setup that failed half way.
   void Initialize() {
     CreateWindowAndDevice();
-    LoadScene();
+    const std::string error = LoadScene(arguments_.stage);
+    Require(error.empty(), error);
     CreateRenderers();
   }
 
@@ -288,6 +330,11 @@ public:
     ShowWindow(window_, SW_SHOW);
     while (!closed_) {
       if (!Pump()) break;
+      // The dialog runs its own message loop, so it is shown here rather
+      // than inside the input that asked for it.
+      if (std::exchange(choose_stage_, false)) {
+        if (auto path = ChooseStage()) open_path_ = std::move(path);
+      }
       if (!minimized_) Frame();
     }
     return 0;
@@ -314,8 +361,18 @@ public:
       resized_ = true;
       return 0;
     }
+    case WM_CHAR:
+      Character(static_cast<wchar_t>(wparam));
+      return 0;
     case WM_KEYDOWN:
-      if (wparam == VK_SPACE && (lparam & (1LL << 30)) == 0)
+      if (wparam == 'O' && GetKeyState(VK_CONTROL) < 0) {
+        if ((lparam & (1LL << 30)) == 0) choose_stage_ = true;
+      } else if (panel_.editing() && wparam != VK_TAB && EditingKey(wparam, lparam)) {
+        // A focused text field takes its editing keys; its characters
+        // arrive as WM_CHAR.
+      } else if (panel_.editing() && wparam != VK_TAB && wparam != VK_ESCAPE) {
+        // Other keys, such as Space and F, type into the field.
+      } else if (wparam == VK_SPACE && (lparam & (1LL << 30)) == 0)
         handoff_ = !handoff_;
       else if (wparam == 'F' && camera_)
         camera_->Reset();
@@ -431,6 +488,60 @@ public:
   }
 
 private:
+  // A character typed into the focused text field, from UTF-16 units; the
+  // Windows IME's default window commits through here too.
+  void Character(wchar_t unit) {
+    if (unit >= 0xD800 && unit <= 0xDBFF) {
+      high_surrogate_ = unit;
+      return;
+    }
+    wchar_t text[2]{unit, 0};
+    int count = 1;
+    if (unit >= 0xDC00 && unit <= 0xDFFF) {
+      if (high_surrogate_ == 0) return;
+      text[0] = high_surrogate_;
+      text[1] = unit;
+      count = 2;
+    }
+    high_surrogate_ = 0;
+    if (unit < 0x20 || unit == 0x7F || !panel_.editing() || GetKeyState(VK_CONTROL) < 0) return;
+    std::string utf8(8, '\0');
+    const int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, count, utf8.data(),
+        static_cast<int>(utf8.size()), nullptr, nullptr);
+    if (bytes <= 0) return;
+    utf8.resize(static_cast<std::size_t>(bytes));
+    DispatchUi(kumihimo::TextInput{std::move(utf8)});
+  }
+
+  // The keys a focused text field edits with, as Kumihimo's Win32 starter
+  // maps them; false for the others.
+  bool EditingKey(WPARAM key, LPARAM flags) {
+    const kumihimo::Modifiers modifiers{.shift = GetKeyState(VK_SHIFT) < 0,
+        .control = GetKeyState(VK_CONTROL) < 0};
+    std::optional<kumihimo::Key> mapped;
+    switch (key) {
+    case VK_LEFT: mapped = kumihimo::Key::left; break;
+    case VK_RIGHT: mapped = kumihimo::Key::right; break;
+    case VK_UP: mapped = kumihimo::Key::up; break;
+    case VK_DOWN: mapped = kumihimo::Key::down; break;
+    case VK_HOME: mapped = kumihimo::Key::home; break;
+    case VK_END: mapped = kumihimo::Key::end; break;
+    case VK_BACK: mapped = kumihimo::Key::backspace; break;
+    case VK_DELETE: mapped = kumihimo::Key::delete_key; break;
+    case VK_ESCAPE: mapped = kumihimo::Key::escape; break;
+    case VK_RETURN: mapped = kumihimo::Key::enter; break;
+    case 'A': if (modifiers.control) mapped = kumihimo::Key::a; break;
+    case 'C': if (modifiers.control) mapped = kumihimo::Key::c; break;
+    case 'V': if (modifiers.control) mapped = kumihimo::Key::v; break;
+    case 'X': if (modifiers.control) mapped = kumihimo::Key::x; break;
+    case 'Z': if (modifiers.control) mapped = kumihimo::Key::z; break;
+    default: break;
+    }
+    if (!mapped) return false;
+    DispatchUi(kumihimo::KeyDown{*mapped, modifiers, (flags & (1LL << 30)) != 0});
+    return true;
+  }
+
   template <class T>
   void DispatchUi(T data, bool click = false) {
     const kumihimo::InputEvent event{std::chrono::microseconds(Toon::SteadyNanoseconds() / 1000),
@@ -470,6 +581,9 @@ private:
         break;
       case toon_kumihimo::PanelAction::Seek:
         playback_.Seek(panel_.seek_time());
+        break;
+      case toon_kumihimo::PanelAction::OpenFile:
+        choose_stage_ = true;
         break;
       }
       playback_clock_ = Toon::SteadyNanoseconds();
@@ -574,24 +688,98 @@ private:
     CreateSwapchain();
   }
 
-  void LoadScene() {
-    const auto stage = UsdStage::Open(arguments_.stage);
-    Require(stage != nullptr, "cannot open " + arguments_.stage);
-    scene_ = std::make_unique<toon_stage::Scene>(stage);
-    panel_state_.scene = std::filesystem::path(arguments_.stage).filename().string();
-    const Toon::FrameSnapshot snapshot = scene_->Sync();
-    ++hydra_syncs_;
-    camera_ = std::make_unique<Toon::viewport::OrbitCamera>(scene_->up);
-    camera_->Frame(Toon::viewport::SceneBounds(snapshot));
-    draws_ = Toon::ExtractDrawList(snapshot);
-    // Paused at the start, so scripted runs see the same frames.
-    if (scene_->animated) {
-      playback_.Reset(scene_->start, scene_->end, scene_->codes_per_second, scene_->start);
+  // Opens `path` through the native viewport's HydraScene and makes it the
+  // shown scene, paused at its first time code so scripted runs see the same
+  // frames. The whole replacement is prepared first: a stage that fails to
+  // open leaves the shown scene, camera and transport as they were and
+  // returns why.
+  std::string LoadScene(const std::string& path) {
+    std::unique_ptr<Toon::viewport::HydraScene> scene;
+    Toon::FrameSnapshot snapshot;
+    try {
+      scene = Toon::viewport::HydraScene::Open(path);
+      scene->Update(snapshot);
+    } catch (const std::exception& failure) {
+      return failure.what();
+    }
+    auto camera = std::make_unique<Toon::viewport::OrbitCamera>(scene->up_axis());
+    camera->Frame(Toon::viewport::SceneBounds(snapshot));
+    const bool animated = scene->end_time() > scene->start_time();
+    if (animated) {
+      playback_.Reset(scene->start_time(), scene->end_time(), scene->time_codes_per_second(),
+          scene->start_time());
     } else {
       playback_.Reset(0, 0, 0, 0);
     }
+    scene_ = std::move(scene);
+    snapshot_ = std::move(snapshot);
+    camera_ = std::move(camera);
+    draws_ = Toon::ExtractDrawList(snapshot_);
+    panel_state_.scene = std::filesystem::path(path).filename().string();
     synced_time_ = playback_.time();
     playback_clock_ = Toon::SteadyNanoseconds();
+    return {};
+  }
+
+  // A stage the Open File dialog, Ctrl+O or a script asked for, opened after
+  // the frame in flight: the scene renderer is created again, since the new
+  // scene's resource ids may repeat the old one's.
+  void OpenRequested() {
+    if (!open_path_) return;
+    const std::string path = std::exchange(open_path_, std::nullopt).value();
+    panel_state_.open_error = LoadScene(path);
+    if (panel_state_.open_error.empty()) {
+      RecreateSceneRenderer(samples_);
+      std::cout << "Opened file: " << path << '\n';
+    } else {
+      std::cerr << "toon-kumihimo-host: open failed: " << panel_state_.open_error << '\n';
+    }
+  }
+
+  // The system's file dialog, filtered to USD stages; nothing when canceled.
+  std::optional<std::string> ChooseStage() {
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(&dialog))))
+      return std::nullopt;
+    const COMDLG_FILTERSPEC filters[] = {
+        {L"USD stages", L"*.usd;*.usda;*.usdc;*.usdz"}, {L"All files", L"*.*"}};
+    dialog->SetFileTypes(2, filters);
+    dialog->SetTitle(L"Open a USD stage");
+    std::optional<std::string> chosen;
+    IShellItem* item = nullptr;
+    PWSTR wide = nullptr;
+    if (SUCCEEDED(dialog->Show(window_)) && SUCCEEDED(dialog->GetResult(&item)) &&
+        SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &wide))) {
+      const std::u8string utf8 = std::filesystem::path(wide).u8string();
+      chosen = std::string(utf8.begin(), utf8.end());
+    }
+    if (wide) CoTaskMemFree(wide);
+    if (item) item->Release();
+    dialog->Release();
+    return chosen;
+  }
+
+  // The Inspector's overrides, applied as the native viewport applies its
+  // overlay's: through the scene's transient override route, published by
+  // ReadFast in this frame without a Hydra sync.
+  void ApplyEdits() {
+    const auto edits = panel_.TakeEdits();
+    if (edits.empty()) return;
+    for (const auto& edit : edits.morphs) {
+      if (!edit.weights)
+        scene_->ClearMorphWeightsOverride(edit.mesh);
+      else if (!scene_->SetMorphWeightsOverride(edit.mesh, *edit.weights))
+        panel_state_.open_error = "Morph override rejected: the binding or weights changed.";
+    }
+    for (const auto& edit : edits.materials) {
+      if (!edit.values)
+        scene_->ClearMaterialParametersOverride(edit.material);
+      else if (!scene_->SetMaterialParametersOverride(edit.material, *edit.values))
+        panel_state_.open_error = "Material override rejected: the binding or structure changed.";
+    }
+    scene_->ReadFast(snapshot_);
+    draws_ = Toon::ExtractDrawList(snapshot_);
   }
 
   // Advances the transport by the time since the last frame and evaluates
@@ -604,8 +792,8 @@ private:
     if (!playback_.available() || playback_.time() == synced_time_) return;
     synced_time_ = playback_.time();
     scene_->SetTime(synced_time_);
-    draws_ = Toon::ExtractDrawList(scene_->Sync());
-    ++hydra_syncs_;
+    scene_->Update(snapshot_);
+    draws_ = Toon::ExtractDrawList(snapshot_);
   }
 
   // The scene renderer at `samples_`. The handoff renderer has no sample
@@ -1102,10 +1290,73 @@ private:
     bool drawn = false;
     double frame_ms = 0;
     double render_ms = 0;
+    double ui_ms = 0;            // The Inspector's update.
     Toon::ColorProduct product;  // The frame's product, when captured.
     Toon::Float3 background;     // The clear colour behind it, linear RGB.
     std::vector<std::uint8_t> presented;
   };
+
+  // The bones and joints of the stage's skeletons over the scene image, as
+  // the native viewport draws them: projected into the product's pixels,
+  // then into the scene pane's logical box.
+  std::vector<kumihimo::DrawCommand> SkeletonOverlay(
+      const kumihimo::Rect& content, std::uint32_t width, std::uint32_t height) {
+    std::vector<kumihimo::DrawCommand> overlay;
+    const auto view = panel_.skeleton_view();
+    if (!view.show || skeletons_.empty() || width == 0 || height == 0) return overlay;
+    const float w = static_cast<float>(width), h = static_cast<float>(height);
+    const float sx = content.size.width / w, sy = content.size.height / h;
+    const auto place = [&](Toon::Float2 pixel) {
+      return kumihimo::Point{content.origin.x + pixel.x * sx, content.origin.y + pixel.y * sy};
+    };
+    constexpr kumihimo::Color bone{70.0F / 255.0F, 220.0F / 255.0F, 1.0F, 230.0F / 255.0F};
+    constexpr kumihimo::Color chosen{1.0F, 230.0F / 255.0F, 60.0F / 255.0F, 1.0F};
+    for (const auto& skeleton : skeletons_) {
+      // One path per skeleton for the bones in its own colour; the
+      // highlighted joint's bone is drawn on its own.
+      kumihimo::VectorPath bones;
+      std::vector<kumihimo::DrawCommand> joints;
+      for (const auto& joint : skeleton.joints) {
+        const bool selected = view.skeleton == skeleton.path && view.joint == joint.name;
+        const auto& color = selected ? chosen : bone;
+        if (joint.parent >= 0 && static_cast<std::size_t>(joint.parent) < skeleton.joints.size()) {
+          if (const auto segment = Toon::viewport::ProjectBone(draws_.view,
+                  skeleton.joints[static_cast<std::size_t>(joint.parent)].world, joint.world, w, h)) {
+            if (selected) {
+              kumihimo::VectorPath own;
+              own.move_to(place(segment->start));
+              own.line_to(place(segment->end));
+              joints.push_back(kumihimo::DrawPath{std::move(own), std::nullopt,
+                  kumihimo::PathStroke{color, 2.0F, kumihimo::StrokeCap::round}});
+            } else {
+              bones.move_to(place(segment->start));
+              bones.line_to(place(segment->end));
+            }
+          }
+        }
+        const auto pixel = Toon::viewport::ProjectJoint(draws_.view, joint.world, w, h);
+        if (!pixel) continue;
+        const auto at = place(*pixel);
+        const float radius = selected ? 5.0F : 3.0F;
+        kumihimo::DrawRect dot;
+        dot.rect = {{at.x - radius, at.y - radius}, {2.0F * radius, 2.0F * radius}};
+        dot.color = color;
+        dot.shape = kumihimo::FillShape::ellipse;
+        dot.antialias = true;
+        joints.push_back(dot);
+        if (view.labels || selected) {
+          if (auto label = panel_.Label(joint.name, {at.x + 6.0F, at.y}, color))
+            joints.push_back(std::move(*label));
+        }
+      }
+      if (!bones.verbs.empty())
+        overlay.push_back(kumihimo::DrawPath{std::move(bones), std::nullopt,
+            kumihimo::PathStroke{bone, 2.0F, kumihimo::StrokeCap::round}});
+      overlay.insert(overlay.end(), std::make_move_iterator(joints.begin()),
+          std::make_move_iterator(joints.end()));
+    }
+    return overlay;
+  }
 
   // One frame. With `capture`, the product of this frame and the presented
   // image are returned for comparison.
@@ -1116,15 +1367,31 @@ private:
     if (swapchain_ == VK_NULL_HANDLE) return result;
     const kumihimo::Size logical{
         LogicalLength(extent_.width, scale_), LogicalLength(extent_.height, scale_)};
+    const std::int64_t scene_start = start;
+    ApplyEdits();
     Animate();
+    const std::int64_t scene_end = Toon::SteadyNanoseconds();
+    panel_state_.hydra_syncs = scene_->sync_count();
+    panel_state_.scene_values = &snapshot_;
+    // Skeletons at the shown time, read only while the Skeleton section is
+    // open or the bones are drawn (as of the last update).
+    if (panel_.wants_skeletons()) {
+      skeletons_ = scene_->ReadSkeletons();
+      panel_state_.skeletons = &skeletons_;
+    } else {
+      skeletons_.clear();
+      panel_state_.skeletons = nullptr;
+    }
+    const std::int64_t skeletons_end = Toon::SteadyNanoseconds();
     panel_state_.animated = playback_.available();
     panel_state_.playing = playback_.playing();
     panel_state_.time = playback_.time();
     panel_state_.start = playback_.start();
     panel_state_.end = playback_.end();
     panel_state_.codes_per_second = playback_.codes_per_second();
-    panel_state_.hydra_syncs = hydra_syncs_;
+    const std::int64_t ui = Toon::SteadyNanoseconds();
     panel_.Update(panel_state_, logical);
+    result.ui_ms = static_cast<double>(Toon::SteadyNanoseconds() - ui) / 1e6;
     // The scene pane's request sizes the product: one texel per physical
     // pixel of its content box.
     const auto request = panel_.SceneRequest(scale_);
@@ -1132,6 +1399,7 @@ private:
     scene_pixels_ = Pixels(request->content);
     const std::uint32_t width = request->extent.width;
     const std::uint32_t height = request->extent.height;
+    const std::int64_t wait_start = Toon::SteadyNanoseconds();
     WaitFrame();
     std::uint32_t index = 0;
     const VkResult acquired = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX,
@@ -1142,7 +1410,12 @@ private:
     }
     if (acquired != VK_SUBOPTIMAL_KHR) Check(acquired, "vkAcquireNextImageKHR");
 
+    const std::int64_t wait_end = Toon::SteadyNanoseconds();
+    OpenRequested();
     draws_.view = camera_->View(static_cast<float>(width) / static_cast<float>(height));
+    const std::int64_t overlay_start = Toon::SteadyNanoseconds();
+    panel_.SetSceneOverlay(SkeletonOverlay(request->content, width, height));
+    const std::int64_t overlay_end = Toon::SteadyNanoseconds();
     // The Inspector's controls, applied as the native viewport applies its
     // overlay's: per-frame values of the draw list.
     const auto settings = panel_.settings();
@@ -1233,7 +1506,9 @@ private:
     panel_state_.validation = host_->validation();
     panel_state_.validation_messages = host_->messages().count;
     // The Inspector's Inter and JetBrains Mono runs as images of atlas pages.
+    const std::int64_t prepare_start = Toon::SteadyNanoseconds();
     const auto glyphs = panel_.Prepare(scale_, {kAtlasHandles});
+    const std::int64_t prepare_end = Toon::SteadyNanoseconds();
     Check(vkResetCommandBuffer(commands_, 0), "vkResetCommandBuffer");
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1315,7 +1590,42 @@ private:
       }
     }
     result.drawn = true;
-    result.frame_ms = Milliseconds(start, Toon::SteadyNanoseconds());
+    const std::int64_t end = Toon::SteadyNanoseconds();
+    result.frame_ms = Milliseconds(start, end);
+    timing_.cpu[0].Push(last_start_ == 0 ? result.frame_ms : Milliseconds(last_start_, start));
+    timing_.cpu[1].Push(Milliseconds(scene_start, scene_end));
+    timing_.cpu[2].Push(Milliseconds(scene_end, skeletons_end));
+    timing_.cpu[3].Push(result.ui_ms);
+    timing_.cpu[4].Push(Milliseconds(wait_start, wait_end));
+    timing_.cpu[5].Push(Milliseconds(overlay_start, overlay_end));
+    timing_.cpu[6].Push(result.render_ms);
+    timing_.cpu[7].Push(Milliseconds(prepare_start, prepare_end));
+    timing_.cpu[8].Push(Milliseconds(prepare_end, end));
+    timing_.cpu[9].Push(result.frame_ms);
+    if (statistics.gpu_timing && statistics.gpu_frame != timing_.gpu_frame) {
+      timing_.gpu_frame = statistics.gpu_frame;
+      timing_.gpu[0].Push(statistics.gpu_frame_ms);
+    }
+    const auto& latency = statistics.latency;
+    timing_.latency[0].Push(latency.pose_write_ms);
+    timing_.latency[1].Push(latency.morph_write_ms);
+    timing_.latency[2].Push(latency.material_write_ms);
+    timing_.latency[3].Push(latency.shadow_fit_ms);
+    last_start_ = start;
+    // The tables' summaries, refreshed as often as the native overlay's.
+    if (end - timing_.refreshed >= kTimingRefresh) {
+      timing_.refreshed = end;
+      const auto rows = [](const auto& series, const auto& names) {
+        std::vector<toon_kumihimo::PanelState::TimingRow> out;
+        for (std::size_t i = 0; i < series.size(); ++i)
+          out.push_back({names[i].first, names[i].second, series[i].Summarize()});
+        return out;
+      };
+      panel_state_.cpu_timing = rows(timing_.cpu, kCpuRows);
+      panel_state_.gpu_timing_rows = rows(timing_.gpu, kGpuRows);
+      panel_state_.latency_timing = rows(timing_.latency, kLatencyRows);
+      ++panel_state_.timing_revision;
+    }
     panel_state_.frame_ms = result.frame_ms;
     panel_state_.render_ms = result.render_ms;
     return result;
@@ -1346,7 +1656,9 @@ private:
     std::ostringstream checks;
     bool passed = true;
     int number = 0;
-    const auto compare = [&](const char* name) {
+    // With `drawn_over`, the host paints over the scene (the skeleton
+    // overlay), so the frame must differ from the product instead.
+    const auto compare = [&](const char* name, bool drawn_over = false) {
       // Frames in flight settle before the captured frame.
       for (int i = 0; i < 4; ++i) (void)Drawn(false);
       FrameResult frame = Drawn(true);
@@ -1368,18 +1680,20 @@ private:
           (std::to_string(++number) + "-" + name + ".ppm")).string();
       toon_kumihimo::WritePpm(file, frame.presented, extent_.width, extent_.height, bgra);
       // One 8-bit step: the GPU blends in float and rounds its sRGB encode.
-      const bool ok = comparison.max_difference <= 1 && comparison.pixels > 0;
+      const bool ok = comparison.pixels > 0 &&
+          (drawn_over ? comparison.max_difference > 1 : comparison.max_difference <= 1);
       passed = passed && ok;
       std::cout << name << ' ' << extent_.width << 'x' << extent_.height
                 << (handoff_ ? " handoff" : " readback") << ": " << comparison.pixels
                 << " pixels, " << comparison.exact << " exact, max difference "
                 << comparison.max_difference << " at (" << comparison.x << ','
                 << comparison.y << ") channel " << comparison.channel
-                << (ok ? "" : "  FAIL") << '\n';
+                << (drawn_over ? " (drawn over)" : "") << (ok ? "" : "  FAIL") << '\n';
       checks << (number == 1 ? "" : ",\n") << "    {\"name\": \"" << name
              << "\", \"path\": \"" << (handoff_ ? "handoff" : "readback")
              << "\", \"width\": " << extent_.width << ", \"height\": " << extent_.height
              << ", \"generation\": " << generation_ << ", \"pixels\": " << comparison.pixels
+             << ", \"drawn_over\": " << (drawn_over ? "true" : "false")
              << ", \"exact\": " << comparison.exact
              << ", \"max_difference\": " << comparison.max_difference
              << ", \"scene\": [" << scene_pixels_.x0 << ", " << scene_pixels_.y0
@@ -1475,20 +1789,7 @@ private:
     compare("handoff-again");
     // The MSAA radio recreates the handoff renderer at the chosen count, and
     // the recreated renderer's frames still composite exactly.
-    const std::uint32_t initial_samples = samples_;
-    const char* other = initial_samples == 1 ? "msaa-option-x4" : "msaa-option-x1";
-    click(other);
-    (void)Drawn(false);
-    Require(samples_ != initial_samples && renderer_->statistics().samples == samples_,
-        "the MSAA option did not recreate the scene renderer");
-    compare("msaa-switched");
-    click(("msaa-option-x" + std::to_string(initial_samples)).c_str());
-    (void)Drawn(false);
-    Require(samples_ == initial_samples, "the MSAA option did not restore the sample count");
-    compare("msaa-restored");
-    // The Animation section's transport: wheel its Step button into view,
-    // step to the next time code, which syncs Hydra once, compare that frame,
-    // and return to the start.
+    // Controls below the fold are wheeled into view before they are clicked.
     const auto reveal = [&](const char* id, int notches) {
       const auto inspector = panel_.bounds("inspector");
       for (int step = 0; step < 64; ++step) {
@@ -1501,17 +1802,105 @@ private:
       }
       throw std::runtime_error(std::string("the inspector did not reveal ") + id);
     };
+    const std::uint32_t initial_samples = samples_;
+    const char* other = initial_samples == 1 ? "msaa-option-x4" : "msaa-option-x1";
+    reveal(other, -1);
+    click(other);
+    (void)Drawn(false);
+    Require(samples_ != initial_samples && renderer_->statistics().samples == samples_,
+        "the MSAA option did not recreate the scene renderer");
+    compare("msaa-switched");
+    click(("msaa-option-x" + std::to_string(initial_samples)).c_str());
+    (void)Drawn(false);
+    Require(samples_ == initial_samples, "the MSAA option did not restore the sample count");
+    compare("msaa-restored");
+    // The Animation section's transport: wheel its Step button into view,
+    // step to the next time code, which syncs Hydra once, compare that frame,
+    // and return to the start.
     Require(playback_.available() && playback_.time() == playback_.start() && !playback_.playing(),
         "the stage must start paused at its first time code");
-    const std::uint64_t syncs = hydra_syncs_;
+    const std::uint64_t syncs = scene_->sync_count();
     reveal("animation-step-forward", -1);
     click("animation-step-forward");
-    Require(playback_.time() == playback_.start() + 1 && hydra_syncs_ == syncs + 1,
+    Require(playback_.time() == playback_.start() + 1 && scene_->sync_count() == syncs + 1,
         "Step did not evaluate the next time code");
     compare("animation-stepped");
     click("animation-start");
-    Require(playback_.time() == playback_.start() && hydra_syncs_ == syncs + 2,
+    Require(playback_.time() == playback_.start() && scene_->sync_count() == syncs + 2,
         "Start did not return to the first time code");
+    // Morphs: open the section, choose the skinned mesh, step its first
+    // weight from the keyboard, which overrides it without a Hydra sync, and
+    // release every override.
+    reveal("sections-header-morphs", -1);
+    click("sections-header-morphs");
+    const auto morphing = std::find_if(snapshot_.meshes.begin(), snapshot_.meshes.end(),
+        [](const Toon::MeshSnapshot& mesh) { return mesh.morph_weights && !mesh.morph_weights->empty(); });
+    Require(morphing != snapshot_.meshes.end(), "the stage must have a mesh with morph weights");
+    const Toon::MeshId morphed = morphing->id;
+    const std::string mesh_button = "morph-mesh-" + std::to_string(morphed);
+    reveal(mesh_button.c_str(), -1);
+    click(mesh_button.c_str());
+    reveal("morph-weight", -1);
+    const float weight_before = (*morphing->morph_weights)[0];
+    const std::uint64_t unsynced = scene_->sync_count();
+    click("morph-weight");
+    SendMessageW(window_, WM_KEYDOWN, weight_before < 0.5F ? VK_RIGHT : VK_LEFT, 0);
+    (void)Drawn(false);
+    const auto overridden = std::find_if(snapshot_.meshes.begin(), snapshot_.meshes.end(),
+        [&](const Toon::MeshSnapshot& mesh) { return mesh.id == morphed; });
+    Require(overridden != snapshot_.meshes.end() && overridden->morph_weights_overridden &&
+                (*overridden->morph_weights)[0] != weight_before && scene_->sync_count() == unsynced,
+        "the weight Slider did not override the morph weight");
+    compare("morph-overridden");
+    reveal("morph-release-all", 1);
+    click("morph-release-all");
+    (void)Drawn(false);
+    Require(std::none_of(snapshot_.meshes.begin(), snapshot_.meshes.end(),
+                [](const Toon::MeshSnapshot& mesh) { return mesh.morph_weights_overridden; }),
+        "Release all did not follow the scene again");
+    // Materials: the stage's material is not MToon, so choosing it lists
+    // its values instead of editing them.
+    reveal("sections-header-materials", -1);
+    click("sections-header-materials");
+    Require(!snapshot_.materials.empty(), "the stage must have a resident material");
+    const std::string material_button = "material-" + std::to_string(snapshot_.materials.front().id);
+    reveal(material_button.c_str(), -1);
+    click(material_button.c_str());
+    (void)Drawn(false);
+    Require(panel_.bounds("material-status").size.width > 0 &&
+                panel_.bounds("material-values").size.height > 0,
+        "choosing a material did not show its values");
+    // Skeleton: open the section, which reads the stage's skeletons, choose
+    // the first, draw its bones over the scene, then hide them again, after
+    // which the frame composites exactly.
+    reveal("sections-header-skeleton", -1);
+    click("sections-header-skeleton");
+    (void)Drawn(false);
+    Require(!skeletons_.empty() && !skeletons_.front().joints.empty(),
+        "the open Skeleton section did not read the stage's skeletons");
+    reveal("skeleton-0", -1);
+    click("skeleton-0");
+    reveal("show-skeleton", 1);
+    click("show-skeleton");
+    Require(panel_.skeleton_view().show && panel_.skeleton_view().skeleton == skeletons_.front().path,
+        "the Skeleton section did not choose the skeleton and draw its bones");
+    compare("skeleton-shown", true);
+    click("show-skeleton");
+    reveal("sections-header-skeleton", 1);
+    click("sections-header-skeleton");
+    (void)Drawn(false);
+    Require(!panel_.wants_skeletons() && skeletons_.empty(),
+        "skeletons are still read with the section closed and the bones hidden");
+    compare("skeleton-hidden");
+    // Timing: the tables list the host's stages once a refresh has run.
+    Require(panel_state_.timing_revision > 0 && timing_.cpu.front().size() > 0,
+        "the timing series were not summarized");
+    reveal("sections-header-timing", -1);
+    click("sections-header-timing");
+    Require(panel_.bounds("cpu-timing").size.height > 0 && panel_.bounds("latency-timing").size.height > 0,
+        "the Timing section did not show its tables");
+    reveal("sections-header-timing", 1);
+    click("sections-header-timing");
     reveal("switch", 1);
     const POINT canceled = center("switch");
     const auto clicks = switch_clicks_;
@@ -1519,6 +1908,24 @@ private:
     ReleaseCapture();
     SendMessageW(window_, WM_LBUTTONUP, 0, MAKELPARAM(canceled.x, canceled.y));
     Require(switch_clicks_ == clicks, "capture loss activated a button");
+    // Open File, scripted through the path the dialog's choice takes: the
+    // stage opens again as a new scene at its first time code, with a new
+    // scene renderer, and a file that does not open keeps it and says why.
+    const auto* replaced = scene_.get();
+    playback_.Step(1);
+    open_path_ = arguments_.stage;
+    (void)Drawn(false);
+    Require(scene_.get() != replaced && panel_state_.open_error.empty() &&
+                playback_.time() == playback_.start() && scene_->sync_count() == 1,
+        "Open File did not replace the stage");
+    compare("reopened");
+    const auto* kept = scene_.get();
+    open_path_ = (std::filesystem::path(arguments_.smoke) / "missing.usda").string();
+    (void)Drawn(false);
+    (void)Drawn(false);
+    Require(scene_.get() == kept && !panel_state_.open_error.empty() &&
+                panel_.bounds("open-error").size.width > 0,
+        "a stage that does not open must keep the scene and show why");
 
     const auto& handoff = renderer_->handoff_statistics();
     const std::uint32_t validation = host_->messages().count;
@@ -1552,9 +1959,11 @@ private:
       Series frame;
       Series render;
       Series gpu;
+      Series ui;
       std::uint64_t previous = 0;
       std::uint64_t bytes = 0;
       for (std::uint32_t i = 0; i < arguments_.warmup + arguments_.frames; ++i) {
+        if (i == arguments_.warmup) panel_.Profile(true);
         const FrameResult result = Drawn(false);
         const auto& statistics = renderer_->statistics();
         // A handed-off frame's GPU time is read by the next call.
@@ -1563,6 +1972,7 @@ private:
         previous = statistics.latency.frame;
         if (i < arguments_.warmup) continue;
         frame.values.push_back(result.frame_ms);
+        ui.values.push_back(result.ui_ms);
         render.values.push_back(result.render_ms);
         if (timed) gpu.values.push_back(statistics.gpu_frame_ms);
         bytes = statistics.readback_bytes;
@@ -1579,12 +1989,18 @@ private:
       render.Write(runs, "render_call_ms");
       runs << ",\n      ";
       gpu.Write(runs, "gpu_frame_ms");
+      runs << ",\n      ";
+      ui.Write(runs, "ui_update_ms");
+      runs << ",\n      ";
+      WriteProfile(runs, panel_.profile());
+      panel_.Profile(false);
       runs << '}';
       first = false;
       std::cout << (handoff ? "handoff" : "readback") << ' ' << extent_.width << 'x'
                 << extent_.height << ' ' << statistics.samples << "x: frame p50 "
                 << frame.Percentile(50) << " ms, render p50 " << render.Percentile(50)
-                << " ms, gpu p50 " << gpu.Percentile(50) << " ms, " << bytes << " bytes\n";
+                << " ms, gpu p50 " << gpu.Percentile(50) << " ms, ui p50 " << ui.Percentile(50)
+                << " ms, " << bytes << " bytes\n";
     }
     std::ofstream out(arguments_.measure);
     out << std::setprecision(6) << "{\n  \"tool\": \"toon-kumihimo-host\",\n"
@@ -1596,6 +2012,10 @@ private:
                : present_mode_ == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : "fifo")
         << "\",\n"
         << "  \"warmup\": " << arguments_.warmup << ",\n"
+        << "  \"sections\": \""
+        << (arguments_.sections == toon_kumihimo::Sections::closed ? "closed"
+               : arguments_.sections == toon_kumihimo::Sections::open ? "open" : "default")
+        << "\",\n"
         << "  \"runs\": [\n" << runs.str() << "\n  ]\n}\n";
     Require(out.good(), "cannot write " + arguments_.measure);
     return 0;
@@ -1637,11 +2057,42 @@ private:
   toon_kumihimo::PixelRect scene_pixels_;
   std::uint64_t switch_clicks_ = 0;
 
-  std::unique_ptr<toon_stage::Scene> scene_;
+  std::unique_ptr<Toon::viewport::HydraScene> scene_;
+  // The scene's evaluated values, which the Morphs and Materials sections
+  // read and the draw list is extracted from.
+  Toon::FrameSnapshot snapshot_;
+  std::vector<Toon::viewport::SkeletonDebug> skeletons_;
+  // The Timing section's series: the last 1024 frames of each host stage.
+  static constexpr std::int64_t kTimingRefresh = 250'000'000;  // ns
+  using Names = std::array<std::pair<const char*, const char*>, 10>;
+  // Names as short as the native table's: hydra is the edits and the
+  // Hydra sync, wait the fence and acquire, glyphs the atlas preparation,
+  // present the recording, submit and present.
+  static constexpr Names kCpuRows{{{"interval", "interval"}, {"scene", "hydra"},
+      {"skeletons", "skeletons"}, {"ui", "ui"}, {"wait", "wait"}, {"overlay", "overlay"},
+      {"render", "render"}, {"prepare", "glyphs"}, {"submit", "present"}, {"frame", "frame"}}};
+  static constexpr std::array<std::pair<const char*, const char*>, 1> kGpuRows{{{"frame", "frame"}}};
+  static constexpr std::array<std::pair<const char*, const char*>, 4> kLatencyRows{{
+      {"pose", "pose"}, {"morph", "morph"}, {"material", "material"}, {"shadow", "shadow fit"}}};
+  struct Timing {
+    std::vector<Toon::viewport::Series> cpu = Make(kCpuRows.size());
+    std::vector<Toon::viewport::Series> gpu = Make(kGpuRows.size());
+    std::vector<Toon::viewport::Series> latency = Make(kLatencyRows.size());
+    std::uint64_t gpu_frame = 0;
+    std::int64_t refreshed = 0;
+    static std::vector<Toon::viewport::Series> Make(std::size_t count) {
+      return std::vector<Toon::viewport::Series>(count, Toon::viewport::Series(1024));
+    }
+  } timing_;
+  std::int64_t last_start_ = 0;
+  // A stage to open after the frame in flight, and whether the Open File
+  // dialog was asked for.
+  std::optional<std::string> open_path_;
+  bool choose_stage_ = false;
+  wchar_t high_surrogate_ = 0;
   Toon::viewport::Playback playback_;
   std::int64_t playback_clock_ = 0;
   double synced_time_ = 0;
-  std::uint64_t hydra_syncs_ = 0;
   std::unique_ptr<Toon::viewport::OrbitCamera> camera_;
   Toon::DrawList draws_;
   std::unique_ptr<Toon::HandoffRenderer> renderer_;
@@ -1677,6 +2128,12 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
 } // namespace
 
 int main(int argc, char** argv) {
+  // The Open File dialog is a COM object of a single-threaded apartment.
+  const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+  struct ComScope {
+    bool initialized;
+    ~ComScope() { if (initialized) CoUninitialize(); }
+  } com_scope{SUCCEEDED(com)};
   try {
     const Arguments arguments = Parse(argc, argv);
     App app(arguments);

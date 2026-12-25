@@ -24,6 +24,10 @@ kumihimo::Result<kumihimo::TextMetrics> Text::measure(std::string_view utf8,
   return shaper_.measure(utf8, style, constraints);
 }
 
+std::optional<std::uint64_t> Text::shaping_revision() const {
+  return shaper_.shaping_revision();
+}
+
 kumihimo::Result<kumihimo::GlyphRun> Text::shape(std::string_view utf8,
     const kumihimo::TextStyle& style, const kumihimo::TextConstraints& constraints) {
   if (style.font == kPlaceholderFont) return placeholder_.shape(utf8, style, constraints);
