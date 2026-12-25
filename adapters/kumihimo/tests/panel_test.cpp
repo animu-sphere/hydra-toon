@@ -103,8 +103,8 @@ void PanelContract() {
       "Tab must reach the viewport toolbar");
 
   // Animation: the transport's buttons request their actions, the time code
-  // Slider requests a seek to its stop, and the host's own time updates
-  // request nothing.
+  // Slider shows the exact time and requests seeks to its stops, and the
+  // host's own time updates request nothing.
   state.animated = true;
   state.start = 1;
   state.end = 3;
@@ -119,7 +119,10 @@ void PanelContract() {
       "the time code Slider must request a seek to its next stop");
   state.time = 2.5;
   panel.Update(state, size);
-  Require(panel.seek_time() == 3, "the Slider must show the nearest whole time code");
+  Require(panel.seek_time() == 2.5F, "the continuous Slider must show the exact time");
+  Require(event(Navigate{Direction::left}) == std::vector{PanelAction::Seek} &&
+              panel.seek_time() == 2,
+      "a step from between codes must seek to a whole time code");
   state.playing = true;
   state.time = 2.75;
   panel.Update(state, size);
@@ -139,7 +142,7 @@ void PanelContract() {
     (void)event(Scroll{{20, 100}, {0, 1000}});
     Require(panel.bounds("help").origin.y < previous,
         "wheel over inspector must scroll its clipped contents");
-    (void)event(Scroll{{20, 100}, {0, -1000}});
+    (void)event(Scroll{{20, 100}, {0, -100000}});
     Require(panel.inspector_scroll() == 0, "wheel must return the inspector to its top");
     const auto top = panel.bounds("help").origin.y;
 
@@ -228,11 +231,223 @@ void CompositeContract() {
   Require(rejected, "comparison must reject a region outside the swapchain");
 }
 
+// Typing: a focused number field reports editing, so the host routes
+// characters and editing keys to it, and Enter commits the typed value.
+void EditingContract() {
+  using namespace kumihimo;
+  toon_kumihimo::Panel panel(4, {}, toon_kumihimo::Sections::open);
+  toon_kumihimo::PanelState state;
+  const Size size{1024, 1600};
+  std::int64_t time = 0;
+  const auto event = [&](auto data) {
+    return panel.Dispatch({std::chrono::microseconds(++time), std::move(data)});
+  };
+  panel.Update(state, size);
+  Require(!panel.editing(), "nothing edits before a text field has focus");
+  for (int step = 0; step < 96 && panel.focused() != "key-direction-x"; ++step)
+    (void)event(FocusNext{});
+  Require(panel.focused() == "key-direction-x" && panel.editing(),
+      "a focused key direction component must take typing");
+  (void)event(KeyDown{Key::end});
+  for (int i = 0; i < 8; ++i) (void)event(KeyDown{Key::backspace});
+  (void)event(TextInput{"-0.5"});
+  (void)event(KeyDown{Key::enter});
+  Require(std::abs(panel.settings().lighting.key_direction.x + 0.5F) < 1e-6F,
+      "Enter must commit the typed key direction");
+  (void)event(FocusNext{});
+  Require(panel.focused() == "key-direction-y" && panel.editing(), "Tab must reach the next component");
+}
+
+// Morphs and Materials over evaluated values: choosing a mesh or an MToon
+// material shows its values, and the Slider or a committed field asks the
+// host for an override, which Release takes back.
+void SceneContract() {
+  using namespace kumihimo;
+  toon_kumihimo::Panel panel(4, {}, toon_kumihimo::Sections::open);
+  toon_kumihimo::PanelState state;
+  Toon::FrameSnapshot scene;
+  Toon::MeshSnapshot mesh;
+  mesh.id = 7;
+  mesh.morph_offsets = std::make_shared<std::vector<Toon::ToonMorphOffset>>(1);
+  mesh.morph_weights = std::make_shared<std::vector<float>>(std::vector<float>{0.25F, 0.5F});
+  mesh.material = 3;
+  scene.meshes.push_back(mesh);
+  Toon::MaterialSnapshot material;
+  material.id = 3;
+  material.material.model = Toon::ToonShadingModel::MToon;
+  material.material.alpha = 0.75F;
+  scene.materials.push_back(material);
+  state.scene_values = &scene;
+  const Size size{1024, 4000};
+  std::int64_t time = 0;
+  const auto event = [&](auto data) {
+    return panel.Dispatch({std::chrono::microseconds(++time), std::move(data)});
+  };
+  const auto focus = [&](const char* id) {
+    for (int step = 0; step < 256 && panel.focused() != id; ++step)
+      (void)event(FocusNext{});
+    Require(panel.focused() == id, "focus navigation must reach every scene control");
+  };
+  panel.Update(state, size);
+  focus("morph-mesh-7");
+  (void)event(Activate{});
+  panel.Update(state, size);
+  focus("morph-weight");
+  (void)event(Navigate{Direction::right});
+  auto edits = panel.TakeEdits();
+  Require(edits.morphs.size() == 1 && edits.morphs[0].mesh == 7 && edits.morphs[0].weights &&
+              (*edits.morphs[0].weights)[0] > 0.25F && (*edits.morphs[0].weights)[1] == 0.5F,
+      "the weight Slider must override the chosen weight alone");
+  scene.meshes[0].morph_weights = std::make_shared<std::vector<float>>(*edits.morphs[0].weights);
+  scene.meshes[0].morph_weights_overridden = true;
+  panel.Update(state, size);
+  focus("morph-release");
+  (void)event(Activate{});
+  edits = panel.TakeEdits();
+  Require(edits.morphs.size() == 1 && !edits.morphs[0].weights, "Release must follow the scene again");
+
+  focus("material-3");
+  (void)event(Activate{});
+  panel.Update(state, size);
+  focus("m-alpha/field");
+  Require(panel.editing(), "a material value must take typing");
+  (void)event(KeyDown{Key::end});
+  for (int i = 0; i < 8; ++i) (void)event(KeyDown{Key::backspace});
+  (void)event(TextInput{"0.4"});
+  (void)event(KeyDown{Key::enter});
+  edits = panel.TakeEdits();
+  Require(edits.materials.size() == 1 && edits.materials[0].material == 3 && edits.materials[0].values &&
+              std::abs(edits.materials[0].values->alpha - 0.4F) < 1e-6F &&
+              edits.materials[0].values->model == Toon::ToonShadingModel::MToon,
+      "a committed MToon value must override the material");
+  // The scene publishes the override; the draft keeps what was typed and no
+  // second override is asked for.
+  scene.materials[0].material = *edits.materials[0].values;
+  scene.materials[0].parameters_overridden = true;
+  panel.Update(state, size);
+  Require(panel.TakeEdits().empty(), "a published override must not be asked for again");
+  focus("material-release-all");
+  (void)event(Activate{});
+  edits = panel.TakeEdits();
+  Require(edits.materials.size() == 1 && !edits.materials[0].values,
+      "Release all must release the material override");
+}
+
 } // namespace
+
+// Skeleton: the section lists the skeletons it is given, the chosen one's
+// joints and the highlighted joint, and the host's overlay is painted right
+// after the scene image, inside its rect.
+void SkeletonContract() {
+  using namespace kumihimo;
+  toon_kumihimo::Panel panel(4, {}, toon_kumihimo::Sections::closed);
+  Require(!panel.wants_skeletons(), "closed, without bones shown, no skeletons are read");
+  toon_kumihimo::Panel open(4, {}, toon_kumihimo::Sections::open);
+  Require(open.wants_skeletons(), "an open Skeleton section reads the skeletons");
+  toon_kumihimo::PanelState state;
+  std::vector<Toon::viewport::SkeletonDebug> skeletons(1);
+  skeletons[0].path = "/Rig/Skel";
+  skeletons[0].joints = {{"root", -1, {0, 0, 0}}, {"spine", 0, {0, 1, 0}}, {"head", 1, {0, 2, 0}}};
+  state.skeletons = &skeletons;
+  const Size size{1024, 4000};
+  std::int64_t time = 0;
+  const auto event = [&](auto data) {
+    return open.Dispatch({std::chrono::microseconds(++time), std::move(data)});
+  };
+  const auto focus = [&](const char* id) {
+    for (int step = 0; step < 256 && open.focused() != id; ++step)
+      (void)event(FocusNext{});
+    Require(open.focused() == id, "focus navigation must reach every skeleton control");
+  };
+  open.Update(state, size);
+  Require(open.skeleton_view().skeleton.empty(), "no joint is highlighted before a skeleton is chosen");
+  focus("skeleton-0");
+  (void)event(Activate{});
+  open.Update(state, size);
+  auto view = open.skeleton_view();
+  Require(view.skeleton == "/Rig/Skel" && view.joint == "root" && !view.show,
+      "choosing a skeleton highlights its first joint");
+  focus("joint");
+  (void)event(Navigate{Direction::right});
+  open.Update(state, size);
+  Require(open.skeleton_view().joint == "spine", "the joint Slider moves the highlight");
+  focus("show-skeleton");
+  (void)event(Activate{});
+  open.Update(state, size);
+  Require(open.skeleton_view().show, "the checkbox draws the bones");
+  // The skeleton went away: the highlight goes with it.
+  skeletons.clear();
+  open.Update(state, size);
+  Require(open.skeleton_view().skeleton.empty(), "a skeleton no longer in the stage is not highlighted");
+
+  const auto request = open.SceneRequest(1.0F);
+  Require(request.has_value(), "the scene pane must request a texture");
+  const ImageHandle scene{77};
+  open.BindScene(scene, request->extent);
+  open.Update(state, size);
+  DrawRect dot;
+  dot.rect = {{10, 10}, {4, 4}};
+  open.SetSceneOverlay({dot});
+  const auto frame = open.Prepare(1.0F, ImageHandle{1000});
+  const auto& commands = frame.draw_list.commands;
+  std::size_t at = commands.size();
+  for (std::size_t index = 0; index < commands.size(); ++index) {
+    const auto* image = std::get_if<DrawImage>(&commands[index]);
+    if (image != nullptr && image->image == scene) at = index;
+  }
+  Require(at + 3 < commands.size(), "the scene image must be painted");
+  const auto* clip = std::get_if<PushClip>(&commands[at + 1]);
+  Require(clip != nullptr && clip->rect == std::get<DrawImage>(commands[at]).rect &&
+              std::get_if<DrawRect>(&commands[at + 2]) != nullptr &&
+              std::holds_alternative<PopClip>(commands[at + 3]),
+      "the overlay must follow the scene image inside its rect");
+}
+
+// Timing: the tables follow the host's summaries only when their revision
+// changes, and the GPU table needs timestamps.
+void TimingContract() {
+  using namespace kumihimo;
+  toon_kumihimo::Panel panel(4, {}, toon_kumihimo::Sections::open);
+  toon_kumihimo::PanelState state;
+  const Size size{1024, 4000};
+  panel.Update(state, size);
+  const float empty = panel.bounds("cpu-timing").size.height;
+  const auto missing = [&](const char* id) {
+    try {
+      (void)panel.bounds(id);
+      return false;
+    } catch (const std::runtime_error&) {
+      return true;
+    }
+  };
+  Require(missing("gpu-timing"), "without timestamps there is no GPU table");
+  Toon::viewport::Summary summary;
+  summary.count = 3;
+  summary.mean = 1.5;
+  for (int i = 0; i < 6; ++i)
+    state.cpu_timing.push_back({"row" + std::to_string(i), "row", summary});
+  state.gpu_timing_rows.push_back({"frame", "frame", summary});
+  state.gpu_timing = true;
+  state.timing_revision = 1;
+  panel.Update(state, size);
+  const float filled = panel.bounds("cpu-timing").size.height;
+  Require(filled > empty, "a new revision must list the CPU rows");
+  Require(!missing("gpu-timing"), "with timestamps the GPU table is shown");
+  state.cpu_timing.clear();
+  panel.Update(state, size);
+  Require(panel.bounds("cpu-timing").size.height == filled, "rows change only with the revision");
+  state.timing_revision = 2;
+  panel.Update(state, size);
+  Require(panel.bounds("cpu-timing").size.height == empty, "the next revision replaces the rows");
+}
 
 int main() {
   try {
     PanelContract();
+    EditingContract();
+    SceneContract();
+    SkeletonContract();
+    TimingContract();
     CompositeContract();
     std::cout << "Kumihimo workspace layout, input and composite contracts passed\n";
     return 0;

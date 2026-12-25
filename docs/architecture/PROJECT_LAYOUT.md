@@ -520,12 +520,15 @@ glyph-atlas pages, passing placeholder runs through, and the host uploads the
 pages each frame. `src/compare.*` owns the smoke's comparison with the
 reference composite. It lends its device through
 `validation/lending_host.hpp`, which accepts the instance and device
-extensions a presenting host adds (surface and swapchain), and loads the
-avatar through `stage_scene.hpp` and the viewport's `camera.cpp`, as the
-measurement host does. Each frame renders a handoff frame, binds its slot's
-view to `kumihimo::VulkanRenderer` as a premultiplied image, records the
-product as one full-window `DrawImage` under the panel's draw list into the
-swapchain image's single render pass, waits for the handoff's timeline
+extensions a presenting host adds (surface and swapchain). It opens stages
+through the viewport's `HydraScene` (`hydra_scene.cpp`, also for time, morph
+and material overrides and skeleton reads) and compiles the viewport's
+camera, playback, skeleton-debug and telemetry sources. Each frame renders a
+handoff frame, binds its slot's view to `kumihimo::VulkanRenderer` as a
+premultiplied image, binds that image to the scene view's `scene` slot, which
+Kumihimo paints under the toolbar (the panel inserts the skeleton overlay
+right after it), records the panel's draw list into the swapchain image's
+single render pass, waits for the handoff's timeline
 value at the fragment stage, and releases the slot with the host's own
 timeline value. The Kumihimo renderer retires the frame when the host's fence
 for it signals; each slot of a ring generation keeps one Kumihimo image
@@ -600,7 +603,8 @@ backend/webgpu ──┘
    private `src/hydra_scene_parts.hpp` bridge. They compile only with the Hydra
    adapter; the latter also requires runtime providers. Other viewport sources
    include no OpenUSD header. The Kumihimo host includes OpenUSD only through
-   `stage_scene.hpp` and Kumihimo only in `adapters/kumihimo/src/`.
+   the viewport's `hydra_scene.cpp`, which it compiles, and Kumihimo only in
+   `adapters/kumihimo/src/`.
    GLFW, Dear ImGui and Native File Dialog Extended appear only under
    `adapters/viewport/`; the file dialog is linked only in Hydra builds, with
    its zlib licence installed under `share/toon/licenses/nativefiledialog-extended`.
@@ -696,13 +700,14 @@ downloads the pinned Dawn and DXC releases at configure time and adds
 WebGPU CTests; `webgpu-usd` adds the Hydra adapter, so the WebGPU viewport
 opens USD stages, and the USD parity and cost CTests. No other intent and
 not the published package links Dawn. The `kumihimo-usd` intent fetches the
-pinned Kumihimo v0.9.0 commit at configure time and adds `toon-kumihimo-host`,
+pinned Kumihimo v0.10.0 commit at configure time and adds `toon-kumihimo-host`,
 its window-free UI contract and 1x/4x native smokes. `panel.*` owns the Runtime
 mounting the views, their states and commands, logical layout and input, and
 binds each frame's scene image to the view's `scene` slot; `main.cpp` owns
 Win32 capture, camera and playback commands, and the GPU product sized from
-the slot's request. The host links `toon-viewport`'s camera and playback
-transport sources.
+the slot's request, the Open File dialog, the skeleton overlay's projection
+and the timing series. The host links `toon-viewport`'s scene, camera,
+playback transport, skeleton-debug and telemetry sources.
 No renderer-core or installed target depends on the UI. No other intent and
 not the published package links Kumihimo. `ost renderer view` and `ost renderer viewport` request
 their adapter through `OST_RENDERER_ADAPTERS` (`hydra2`, `viewport`); the

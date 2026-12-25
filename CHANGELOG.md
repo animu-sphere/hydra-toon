@@ -15,6 +15,21 @@ version has a record in [docs/releases/](docs/releases/README.md).
   The generated consumer probe includes shared channel names across sources/actors
   and nonidentity clock mappings.
 
+- `toon-kumihimo-host` moves to Kumihimo v0.10.0 and ports the rest of
+  `toon-viewport`'s Telemetry window that needs no new hydra-toon work:
+  Open File (button or Ctrl+O), the Morphs, Materials and Skeleton sections
+  and the CPU, GPU and Latency timing tables. Stages open through the
+  viewport's `HydraScene`, and a stage that fails to open keeps the current
+  one. Morph and material edits override the scene until released, and the
+  skeleton's bones and joints are drawn over the scene image. Number fields
+  now take typing. The time code slider shows the exact time, and speed
+  starts at 0.05x as in the native viewport. Kumihimo #506–#508 and #510
+  were resolved by v0.10.0. With the host's text shaper now reporting its
+  revision, frames are three to five times faster than with v0.9.0.
+  Renderer report 128 records the checks; Kumihimo #566–#568 track a view's
+  editing of list entries, host paint over an external texture and a view
+  check.
+
 - `toon-kumihimo-host` moves to Kumihimo v0.9.0 and gains the Animation
   section of `toon-viewport`'s Telemetry window: Play/Pause, Start, steps,
   time code, speed and loop over the viewport's playback transport, with one

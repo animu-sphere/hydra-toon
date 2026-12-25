@@ -719,7 +719,7 @@ and [98](../reports/renderer/98-2026-10-25-handoff-stage-2.md) record the
 baseline and the handoff beside it.
 
 The Kumihimo host of policy §9, `toon-kumihimo-host`, is built by its own
-intent, which fetches Kumihimo v0.9.0 at the pinned release commit:
+intent, which fetches Kumihimo v0.10.0 at the pinned release commit:
 
 ```sh
 ost build --profile lookdev --intent kumihimo-usd --jobs auto
@@ -734,7 +734,8 @@ Text needs nothing installed. Kumihimo's builtin shaper shapes attribute names
 in Inter and values in JetBrains Mono. Both fonts are compiled into the host,
 and their SIL OFL 1.1 texts are copied to `kumihimo-fonts/` beside it. The
 title, section headings, buttons and help text keep Kumihimo's placeholder
-face. Kumihimo's tools are built too, so `kumihimo_view` checks the views
+face; longer notes use Inter, which wraps between words. Kumihimo's tools
+are built too, so `kumihimo_view` checks the views
 before the panel builds, and a mistake in a view fails the build at its line
 and column.
 
@@ -750,7 +751,8 @@ mounted in Kumihimo's `authoring::Runtime`:
 - `theme.kumihimo`: the named styles, over Kumihimo's widget looks. The host
   gives Kumihimo's dark palette as the theme.
 
-The Inspector shows the scene, device, target and frame summary, then these
+The Inspector shows the scene, device, target and frame summary, an
+**Open File…** button (also Ctrl+O, the Windows file dialog), then these
 sections:
 
 - **Rendering** (open at start): MSAA x1/x2/x4/x8, outlines, shadows, MMD
@@ -764,16 +766,30 @@ sections:
   time code, speed and loop, and the Hydra sync count. A stage without an
   authored time range shows a note instead. The stage opens paused at its
   first time code.
+- **Morphs**: each mesh with resident morph weights. Choose one to set a
+  weight (an override that needs no Hydra sync) and release one mesh's or
+  every override.
+- **Materials**: each resident material. An MToon material's colours and
+  factors are edited, each a typed field committed with Enter; other models'
+  values are listed.
+- **Skeleton**: draw the bones and joints over the scene, with joint labels.
+  Choose a skeleton to list its joints and move the highlight across them.
+  Skeletons are read only while the section is open or the bones are drawn.
 - **Frame**: the frame-interval plot and frame timing.
+- **Timing**: the CPU, GPU and Latency tables of `toon-viewport` (mean, p95,
+  max and standard deviation over the last 1024 frames, refreshed every
+  0.25 s) for the host's stages.
 - **Draws**, **Uploads** (last frame and session per kind) and **Session**
   counters.
 
 The settings apply to the next frame's `DrawList`. A different MSAA count
 recreates the scene renderer at that count. A new time code syncs Hydra once
 and extracts a new draw list. A seek or a step pauses playback, as in
-`toon-viewport`. The Time code slider moves in whole codes and appears only
-when the range has from 1 to 10000 of them; the line under it gives the
-exact time. Speed runs from 0.25x to 4x. The renderer produces the scene
+`toon-viewport`. The Time code slider shows the exact time between its
+whole-code stops, for ranges of up to 1000000 codes. Speed runs from 0.05x
+to 4x. Morph and material edits override the scene until released, as in
+`toon-viewport`. A stage that fails to open keeps the current one and shows
+why under the button. The renderer produces the scene
 pane's physical extent and aspect ratio, not the whole window:
 
 ```sh
@@ -789,9 +805,12 @@ without rebuilding.
 | Input | Operation |
 | --- | --- |
 | Inspector's Switch path, or Space | Toggle GPU handoff / CPU readback |
+| Open File…, or Ctrl+O | Open another stage |
 | Section headers | Expand / collapse a section |
 | Radio options, checkboxes, sliders, colour picker, X/Y/Z fields, dropdown, Reset buttons | Change or reset the next frame's render settings |
 | Animation buttons, Time code and Speed sliders, Loop | Drive playback |
+| Mesh, material and skeleton buttons in their sections | Choose the entry the section edits or lists |
+| Typing in a focused number field, Enter | Edit a value and commit it |
 | Reset toolbar button, or F | Reset the camera to the framed scene |
 | Toolbar + / - | Dolly in / out |
 | Right drag / middle drag in the scene | Orbit / pan |
@@ -813,20 +832,24 @@ after UI replacement. Wheel input, focus reveal and the scrollbar move one
 Inspector offset; the scrollbar does not page on track clicks.
 
 This remains an opt-in, non-installed GPU handoff host, not a replacement for
-`toon-viewport` or its ImGui controls. It does not have Open File yet, nor the
-morph, material, avatar-runtime and skeleton sections, the timing tables or
-the shadow-view previews. Kumihimo #506–#508 track what building these
-sections showed missing upstream. Each frame's Inspector update grows with the
-sections open (about 2.7 ms all closed, 11.6 ms all open; report 127), which
-#509 and #510 track. Space switches the path here rather than
+`toon-viewport` or its ImGui controls. It does not have the avatar-runtime
+section or the shadow-view previews. Morphs and Materials edit one chosen
+entry at a time, and the Skeleton highlight moves by index rather than by
+clicking a joint, because Kumihimo views cannot yet edit or select entries of
+a list (#566). Texture transforms and MMD tints are not editable. Each frame's
+Inspector update grows with the sections open (about 0.5 ms all closed,
+1.6 ms all open; report 128). Space switches the path here rather than
 playing. Scene editing, avatar runtime playback and localization are not part
 of this UI slice.
 
 `--smoke <dir>` instead runs a scripted check under validation, comparing
 the presented scene region outside the toolbar with the CPU composite of its
 product through camera controls, divider dragging, window resize, both
-paths, an MSAA change that recreates the renderer, and a step to the next
-time code that syncs Hydra once. It also checks native
+paths, an MSAA change that recreates the renderer, a step to the next
+time code that syncs Hydra once, a morph override without a sync, the
+skeleton overlay drawn and then hidden, and Open File of the same stage and
+of a missing one. It also checks the Materials list and the Timing tables,
+and native
 keyboard activation, a scrollbar thumb drag, UI/camera input isolation and
 capture cancellation. CTest registers 1x and 4x MSAA smokes plus the
 window-free `toon-kumihimo-panel` layout/input/comparison contract.
@@ -835,10 +858,15 @@ window-free `toon-kumihimo-panel` layout/input/comparison contract.
 presenting without vsync. Its `width`/`height` remain the window extent;
 `render_width`/`render_height` identify the scene product extent. Readback byte
 counts include both color and depth on the CPU path. `--width`, `--height` and
-`--samples` set the window and MSAA. [Report 127](../reports/renderer/127-2026-12-22-kumihimo-v090.md)
-records the current pin, the scene binding, the palette and the Animation
-section and their checks; [report 126](../reports/renderer/126-2026-12-13-kumihimo-v080.md)
-the fonts and the other sections.
+`--samples` set the window and MSAA. `--sections closed|default|open` starts
+with every section closed, the usual ones open, or every section open, and
+the JSON adds the Inspector's update time and Kumihimo's per-stage profile.
+[Report 128](../reports/renderer/128-2026-12-25-kumihimo-v0100.md) records the
+current pin, Open File, Morphs, Materials, Skeleton and Timing and their
+checks; [report 127](../reports/renderer/127-2026-12-22-kumihimo-v090.md) the
+scene binding, the palette and the Animation section;
+[report 126](../reports/renderer/126-2026-12-13-kumihimo-v080.md) the fonts and
+the other sections.
 
 ## Late evaluated input and latency
 

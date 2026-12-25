@@ -39,6 +39,13 @@ style Muted {
     color: token(text_secondary)
 }
 
+// Sentences that wrap: Inter breaks between words, where the placeholder
+// face breaks between any two characters.
+style Note {
+    font: ui
+    color: token(text_secondary)
+}
+
 style Attribute {
     font: ui
     color: token(text_secondary)
@@ -70,10 +77,34 @@ style Setting {
     part value { font: mono }
 }
 
-// A vector under a label of its own: its label is hidden, since Kumihimo
-// keeps it in one row with the boxed components.
+// A vector stacks its label above the boxed components, so the three share
+// the Inspector's width; the values are monospaced.
 style Vector {
-    part label { display: none }
+    direction: column
+    align: stretch
+    gap: 4
+    font: ui
+    part component { font: mono }
+}
+
+// A list entry the section can edit, and the one it edits.
+style Choice {
+    font: ui
+    font_size: 13
+    align: start
+}
+
+style Chosen {
+    font: ui
+    font_size: 13
+    align: start
+    color: token(accent)
+}
+
+// Why a stage did not open.
+style Error {
+    font: ui
+    color: #F87171
 }
 
 // Buttons keep Kumihimo's look in the workspace's face and size.
@@ -86,6 +117,16 @@ style Button {
 style Counts {
     font: mono
     part header_label { font: ui }
+}
+
+// The timing tables: five columns in the sidebar, so a smaller size and
+// tighter cells.
+style Timing {
+    font: mono
+    font_size: 11
+    part header_label { font: ui  font_size: 11 }
+    part header { padding: 3 }
+    part cell { padding: 3 }
 }
 
 style Toolbar {

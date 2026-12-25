@@ -35,6 +35,9 @@ public:
       const kumihimo::TextStyle& style, const kumihimo::TextConstraints& constraints = {}) override;
   kumihimo::Result<kumihimo::GlyphRun> shape(std::string_view utf8,
       const kumihimo::TextStyle& style, const kumihimo::TextConstraints& constraints = {}) override;
+  // The compiled-in faces' revision: the placeholder face never changes, so
+  // layout and paint reuse a text's measurement and runs until a face does.
+  [[nodiscard]] std::optional<std::uint64_t> shaping_revision() const override;
 
   // Replaces the runs of the compiled-in faces with images of atlas pages
   // whose handles start at `first`; placeholder runs pass through in place.
