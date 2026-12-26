@@ -69,7 +69,7 @@ placement rule; it does not say the component exists.
 | Vulkan backend | `backend/vulkan/` | `toon-render-vulkan` |
 | WebGPU backend | `backend/webgpu/` | `toon-render-webgpu` |
 | What both backends fill the same way: the C++ side of the shader contract (draw constants, the frame buffer's rows, each model's parameter record, shadow view records, the draw and material flags) and its writers (the frame's light rows, each model's slot from a material and its texture entries, view-from-object rows, UV transform rows, wrap-pair sampler indices, a mesh's parts and their fit) | `backend/shared/` | `toon-render-backend-shared` |
-| Slang shaders | `shaders/` at the root: `bindings/` (each backend's resource declarations, selected by `TOON_WEBGPU`), `common/` (skinning, the surface stage and lighting), `scene/` (unlit mesh, shadow casters), `preview/`, `mtoon/`, `mmd/`, `present/` (overlay, composite) and `webgpu/` (WebGPU-only modules). A compiled module keeps its basename; includes are relative to `shaders/` | — |
+| Slang shaders | `shaders/` at the root: `bindings/` (each backend's resource declarations, selected by `TOON_WEBGPU`), `common/` (skinning, the surface stage and lighting), `scene/` (unlit mesh, shadow casters), `preview/`, `mtoon/`, `mmd/`, `present/` (overlay, composite, and the Kumihimo host's checkerboard) and `webgpu/` (WebGPU-only modules). A compiled module keeps its basename; includes are relative to `shaders/` | — |
 | Hydra prims, render pass, scene indices | `adapters/hydra2/src/` | `toon-hydra2-runtime` |
 | Public evaluated avatar state → renderer-private values | `adapters/fast/` | `toon-avatar-state` |
 | Viewport camera, debug controls, timing and statistics display, image capture | `adapters/viewport/src/` | `toon-viewport` |
@@ -511,7 +511,9 @@ swapchain and frame loop. `src/panel.*` mounts the workspace views in a
 Kumihimo `authoring::Runtime`. It supplies their inputs and commands, styles
 them, and turns their bindings into the frame's render settings, including
 the MSAA count, for which the host recreates the scene renderer, and the
-background it clears to. The views, `views/*.kumihimo`, are checked by
+background it clears to. `src/checkerboard.*` draws the checkerboard under
+the scene with `shaders/present/checkerboard.slang`, compiled by the host's
+own build. The views, `views/*.kumihimo`, are checked by
 `kumihimo_view` and embedded into the `toon-kumihimo-panel` library at build
 time by `cmake/ToonEmbedViews.cmake`. `src/text.*` routes the `ui` and `mono`
 fonts (Kumihimo's compiled-in Inter and JetBrains Mono) to its builtin shaper

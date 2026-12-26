@@ -51,6 +51,8 @@ component Pair {
 view Workspace {
     input scene: string
     input open_error: string
+    input capture: string
+    input ui_hidden: bool
     input device: string
     input mode: string
     input path: string
@@ -94,6 +96,10 @@ view Workspace {
     binding mmd_morph_tints: bool
     binding background: color
     binding background_open: bool
+    binding checkerboard: bool
+    binding alternate: color
+    binding alternate_open: bool
+    binding checker_size: float
     binding shadow_resolution: string
     binding depth_bias: float
     binding normal_bias: float
@@ -237,518 +243,537 @@ view Workspace {
     command toon.morph_release_all
     command toon.material_release
     command toon.material_release_all
-    HorizontalSplitPane {
-        id: "workspace"
-        style: Workspace
-        label: "Resize inspector"
-        size: bind(sidebar)
-        min_first: min_inspector
-        min_second: min_scene
-        handle_size: handle
-        Row {
-            id: "inspector-pane"
-            style: InspectorPane
-            ScrollView {
-                id: "inspector"
-                style: Inspector
-                width: 0
-                height: 100%
-                grow: 1
-                Text { style: Title  text: "HYDRA TOON" }
-                Text { style: Muted  text: "Lookdev viewport" }
-                // Open File, as the native Telemetry window's first row.
+    Stack {
+        width: 100%
+        height: 100%
+        // O hides the UI: the scene alone fills the window.
+        if ui_hidden {
+            ExternalTextureView { id: "scene"  label: "Scene"  texture: "scene" }
+        } else {
+            HorizontalSplitPane {
+                id: "workspace"
+                style: Workspace
+                label: "Resize inspector"
+                size: bind(sidebar)
+                min_first: min_inspector
+                min_second: min_scene
+                handle_size: handle
                 Row {
-                    gap: 8
-                    align: center
-                    Button { id: "open-file"  style: Button  label: "Open File..."  on activate: toon.open_file }
-                    Text { style: Muted  text: "Ctrl+O" }
-                }
-                if open_error != "" {
-                    Text { id: "open-error"  style: Error  text: open_error }
-                }
-                Grid {
-                    id: "identity"
-                    grid_columns: auto 1fr
-                    grid_auto_rows: auto
-                    column_gap: 12
-                    row_gap: 4
-                    Text { style: Attribute  text: "Scene" }
-                    Text { id: "scene-name"  style: Value  text: scene }
-                    Text { style: Attribute  text: "Device" }
-                    Text { style: Value  text: device }
-                    Text { style: Attribute  text: "Target" }
-                    Text { style: Value  text: mode }
-                    Text { style: Attribute  text: "Frame" }
-                    Text { id: "summary"  style: Value  text: summary }
-                }
-                Row {
-                    gap: 8
-                    Button { id: "switch"  style: Button  label: "Switch path"  on activate: toon.switch_path }
-                    Text { id: "path"  text: path }
-                }
-                Accordion {
-                    id: "sections"
-                    style: Sections
-                    Section {
-                        key: "rendering"
-                        label: "Rendering"
-                        expanded: bind(rendering_open)
-                        Column {
-                            style: Section
-                            RadioGroup {
-                                id: "msaa"
-                                style: Setting
-                                label: "MSAA"
-                                selected: bind(msaa)
-                                orientation: horizontal
-                                Option { key: "x1"  label: "1x" }
-                                Option { key: "x2"  label: "2x" }
-                                Option { key: "x4"  label: "4x" }
-                                Option { key: "x8"  label: "8x" }
-                            }
-                            Checkbox { id: "outlines"  style: Setting  label: "Outlines"  checked: bind(outlines) }
-                            Checkbox { id: "shadows"  style: Setting  label: "Shadows"  checked: bind(shadows) }
-                            Checkbox { id: "mmd-self-shadow"  style: Setting  label: "MMD self-shadow"  checked: bind(mmd_self_shadow) }
-                            Checkbox { id: "mmd-morph-tints"  style: Setting  label: "MMD morph tints"  checked: bind(mmd_morph_tints) }
+                    id: "inspector-pane"
+                    style: InspectorPane
+                    ScrollView {
+                        id: "inspector"
+                        style: Inspector
+                        width: 0
+                        height: 100%
+                        grow: 1
+                        Text { style: Title  text: "HYDRA TOON" }
+                        Text { style: Muted  text: "Lookdev viewport" }
+                        // Open File, as the native Telemetry window's first row.
+                        Row {
+                            gap: 8
+                            align: center
+                            Button { id: "open-file"  style: Button  label: "Open File..."  on activate: toon.open_file }
+                            Text { style: Muted  text: "Ctrl+O" }
                         }
-                    }
-                    Section {
-                        key: "background"
-                        label: "Background"
-                        expanded: bind(background_section_open)
-                        Column {
-                            style: Section
-                            ColorPicker { id: "background"  style: Setting  label: "Colour"  value: bind(background)  open: bind(background_open) }
+                        if open_error != "" {
+                            Text { id: "open-error"  style: Error  text: open_error }
                         }
-                    }
-                    Section {
-                        key: "shadows"
-                        label: "Shadow views"
-                        expanded: bind(shadows_open)
-                        Column {
-                            style: Section
-                            Grid {
-                                grid_columns: auto 1fr
-                                grid_auto_rows: auto
-                                column_gap: 12
-                                row_gap: 4
-                                for row in shadow_rows {
-                                    Text { key: row.key + "-name"  style: Attribute  text: row.name }
-                                    Text { key: row.key + "-value"  style: Value  text: row.value }
-                                }
-                            }
-                            RadioGroup {
-                                id: "shadow-resolution"
-                                style: Setting
-                                label: "Resolution"
-                                selected: bind(shadow_resolution)
-                                orientation: horizontal
-                                Option { key: "r512"  label: "512" }
-                                Option { key: "r1024"  label: "1K" }
-                                Option { key: "r2048"  label: "2K" }
-                                Option { key: "r4096"  label: "4K" }
-                            }
-                            Slider { id: "depth-bias"  style: Setting  label: "Depth bias (texels)"  value: bind(depth_bias)  min: 0  max: 8  step: 0.25 }
-                            Slider { id: "normal-bias"  style: Setting  label: "Normal bias (texels)"  value: bind(normal_bias)  min: 0  max: 8  step: 0.25 }
-                            Slider { id: "filter-radius"  style: Setting  label: "Filter radius (texels)"  value: bind(filter_radius)  min: 0  max: 4  step: 0.25 }
-                            Button { id: "reset-shadows"  style: Button  label: "Reset shadow settings"  on activate: toon.reset_shadows }
-                        }
-                    }
-                    Section {
-                        key: "lighting"
-                        label: "Lighting and material"
-                        expanded: bind(lighting_open)
-                        Column {
-                            style: Section
-                            Checkbox { id: "scene-lights"  style: Setting  label: "Use scene lights"  checked: bind(scene_lights) }
-                            VectorInput {
-                                id: "key-direction"
-                                style: Vector
-                                label: "Key direction"
-                                min: -1
-                                max: 1
-                                step: 0.05
-                                Component { key: "x"  label: "X"  draft: bind(key_x_draft)  value: bind(key_x) }
-                                Component { key: "y"  label: "Y"  draft: bind(key_y_draft)  value: bind(key_y) }
-                                Component { key: "z"  label: "Z"  draft: bind(key_z_draft)  value: bind(key_z) }
-                            }
-                            Slider { id: "direct-strength"  style: Setting  label: "Direct strength"  value: bind(direct_strength)  min: 0  max: 4  step: 0.25 }
-                            Slider { id: "ambient-strength"  style: Setting  label: "Ambient strength"  value: bind(ambient_strength)  min: 0  max: 4  step: 0.25 }
-                            Dropdown {
-                                id: "material-view"
-                                style: Setting
-                                label: "Material view"
-                                selected: bind(material_view)
-                                open: bind(material_view_open)
-                                Option { key: "surface"  label: "Surface" }
-                                Option { key: "base_color"  label: "Base colour" }
-                                Option { key: "normal"  label: "Normals" }
-                                Option { key: "direct"  label: "Direct light" }
-                                Option { key: "ambient"  label: "Ambient" }
-                                Option { key: "shadow"  label: "Shadow" }
-                            }
-                            Button { id: "reset-lighting"  style: Button  label: "Reset lighting and material"  on activate: toon.reset_lighting }
-                        }
-                    }
-                    Section {
-                        key: "animation"
-                        label: "Animation"
-                        expanded: bind(animation_open)
-                        Column {
-                            style: Section
-                            if animated {
-                                // The placeholder face has no angle brackets,
-                                // so the steps read -1 and +1.
-                                Row {
-                                    gap: 4
-                                    flex_wrap: wrap
-                                    Button { id: "animation-play"  style: Button  label: play_label  on activate: toon.play }
-                                    Button { id: "animation-start"  style: Button  label: "Start"  on activate: toon.seek_start }
-                                    Button { id: "animation-step-back"  style: Button  label: "Step -1"  on activate: toon.step_back }
-                                    Button { id: "animation-step-forward"  style: Button  label: "Step +1"  on activate: toon.step_forward }
-                                }
-                                // A continuous Slider shows the playing time
-                                // between whole codes; input seeks to whole
-                                // codes. The line below gives the exact time.
-                                if time_slider {
-                                    Slider { id: "animation-time"  style: Setting  label: "Time code"  value: bind(time)  min: time_start  max: time_end  step: 1  continuous: true }
-                                }
-                                Text { id: "animation-time-line"  style: Value  text: time_line }
-                                Slider { id: "animation-speed"  style: Setting  label: "Speed"  value: bind(speed)  min: 0.05  max: 4  step: 0.05 }
-                                Checkbox { id: "animation-loop"  style: Setting  label: "Loop"  checked: bind(loop) }
-                            } else {
-                                Text { style: Muted  text: "Open a stage with an authored time range" }
-                            }
-                            Text { id: "animation-syncs"  style: Value  text: syncs }
-                        }
-                    }
-                    // Evaluated morph weights, as the native Morphs section
-                    // edits them: a row chooses a mesh, a row of its weights
-                    // one of them, and the Slider overrides that one.
-                    Section {
-                        key: "morphs"
-                        label: "Morphs"
-                        expanded: bind(morphs_open)
-                        Column {
-                            style: Section
-                            Text { style: Note  text: "Edit evaluated subshape weights. Release overrides to follow animation." }
-                            Button { id: "morph-release-all"  style: Button  label: "Release all overrides"  on activate: toon.morph_release_all }
-                            if morph_none {
-                                Text { style: Muted  text: "No resident GPU morph weights" }
-                            } else {
-                                Table {
-                                    id: "morph-meshes"
-                                    style: Counts
-                                    label: "Meshes"
-                                    rows: morph_meshes
-                                    row_key: "key"
-                                    selected: bind(morph_mesh)
-                                    TableColumn { key: "key"  label: "Mesh" }
-                                    TableColumn { key: "weights"  label: "Weights"  width: 72 }
-                                    TableColumn { key: "state"  label: "State"  width: 80 }
-                                }
-                            }
-                            if morph_selected {
-                                Text { id: "morph-status"  style: Value  text: morph_status }
-                                Button { id: "morph-release"  style: Button  label: "Release override"  on activate: toon.morph_release }
-                                Slider { id: "morph-weight"  style: Setting  label: morph_weight_label  value: bind(morph_weight)  min: 0  max: 1  step: 0.01  continuous: true }
-                                Table {
-                                    id: "morph-weights"
-                                    style: LongCounts
-                                    label: "Weights"
-                                    rows: morph_rows
-                                    row_key: "key"
-                                    selected: bind(morph_slot)
-                                    virtual_rows: true
-                                    max_height: 240
-                                    TableColumn { key: "name"  label: "Weight" }
-                                    TableColumn { key: "value"  label: "Value"  width: 72 }
-                                }
-                            } else {
-                                Text { style: Muted  text: "Choose a mesh to edit its weights" }
-                            }
-                        }
-                    }
-                    // Evaluated material values, as the native Materials
-                    // section shows them: MToon's are edited, those of other
-                    // models are listed.
-                    Section {
-                        key: "materials"
-                        label: "Materials"
-                        expanded: bind(materials_open)
-                        Column {
-                            style: Section
-                            Text { style: Note  text: "Evaluated material values. Release overrides to follow the scene." }
-                            Button { id: "material-release-all"  style: Button  label: "Release all material overrides"  on activate: toon.material_release_all }
-                            if material_none {
-                                Text { style: Muted  text: "No resident materials" }
-                            } else {
-                                Table {
-                                    id: "materials"
-                                    style: Counts
-                                    label: "Materials"
-                                    rows: material_list
-                                    row_key: "key"
-                                    selected: bind(material)
-                                    TableColumn { key: "key"  label: "Material" }
-                                    TableColumn { key: "model"  label: "Model"  width: 112 }
-                                    TableColumn { key: "state"  label: "State"  width: 80 }
-                                }
-                            }
-                            if material_selected {
-                                Text { id: "material-status"  style: Value  text: material_status }
-                                for line in material_lines {
-                                    Text { style: Value  text: line }
-                                }
-                                Button { id: "material-release"  style: Button  label: "Release material override"  on activate: toon.material_release }
-                                if material_editable {
-                                    Colour { id: "m-base-color"  label: "Base colour (linear)"  r: bind(m_base_color_r)  r_draft: bind(m_base_color_r_draft)  g: bind(m_base_color_g)  g_draft: bind(m_base_color_g_draft)  b: bind(m_base_color_b)  b_draft: bind(m_base_color_b_draft) }
-                                    Scalar { id: "m-alpha"  label: "Alpha"  value: bind(m_alpha)  draft: bind(m_alpha_draft) }
-                                    Scalar { id: "m-alpha-cutoff"  label: "Alpha cutoff"  value: bind(m_alpha_cutoff)  draft: bind(m_alpha_cutoff_draft) }
-                                    Colour { id: "m-emissive"  label: "Emission (linear)"  r: bind(m_emissive_r)  r_draft: bind(m_emissive_r_draft)  g: bind(m_emissive_g)  g_draft: bind(m_emissive_g_draft)  b: bind(m_emissive_b)  b_draft: bind(m_emissive_b_draft) }
-                                    Scalar { id: "m-normal-scale"  label: "Normal scale"  value: bind(m_normal_scale)  draft: bind(m_normal_scale_draft) }
-                                    Scalar { id: "m-outline-width"  label: "Outline width"  value: bind(m_outline_width)  draft: bind(m_outline_width_draft) }
-                                    Colour { id: "m-outline-color"  label: "Outline colour (linear)"  r: bind(m_outline_color_r)  r_draft: bind(m_outline_color_r_draft)  g: bind(m_outline_color_g)  g_draft: bind(m_outline_color_g_draft)  b: bind(m_outline_color_b)  b_draft: bind(m_outline_color_b_draft) }
-                                    Text { style: Muted  text: "MToon" }
-                                    Colour { id: "m-shade-color"  label: "Shade colour"  r: bind(m_shade_color_r)  r_draft: bind(m_shade_color_r_draft)  g: bind(m_shade_color_g)  g_draft: bind(m_shade_color_g_draft)  b: bind(m_shade_color_b)  b_draft: bind(m_shade_color_b_draft) }
-                                    Scalar { id: "m-shading-shift"  label: "Shading shift"  value: bind(m_shading_shift)  draft: bind(m_shading_shift_draft) }
-                                    Scalar { id: "m-shift-scale"  label: "Shift texture scale"  value: bind(m_shift_scale)  draft: bind(m_shift_scale_draft) }
-                                    Scalar { id: "m-toony"  label: "Toony"  value: bind(m_toony)  draft: bind(m_toony_draft) }
-                                    Scalar { id: "m-gi-equalization"  label: "GI equalization"  value: bind(m_gi_equalization)  draft: bind(m_gi_equalization_draft) }
-                                    Colour { id: "m-matcap"  label: "MatCap colour"  r: bind(m_matcap_r)  r_draft: bind(m_matcap_r_draft)  g: bind(m_matcap_g)  g_draft: bind(m_matcap_g_draft)  b: bind(m_matcap_b)  b_draft: bind(m_matcap_b_draft) }
-                                    Colour { id: "m-rim-color"  label: "Rim colour"  r: bind(m_rim_color_r)  r_draft: bind(m_rim_color_r_draft)  g: bind(m_rim_color_g)  g_draft: bind(m_rim_color_g_draft)  b: bind(m_rim_color_b)  b_draft: bind(m_rim_color_b_draft) }
-                                    Scalar { id: "m-rim-power"  label: "Rim power"  value: bind(m_rim_power)  draft: bind(m_rim_power_draft) }
-                                    Scalar { id: "m-rim-lift"  label: "Rim lift"  value: bind(m_rim_lift)  draft: bind(m_rim_lift_draft) }
-                                    Scalar { id: "m-rim-mix"  label: "Rim lighting mix"  value: bind(m_rim_mix)  draft: bind(m_rim_mix_draft) }
-                                    Scalar { id: "m-outline-mix"  label: "Outline lighting mix"  value: bind(m_outline_mix)  draft: bind(m_outline_mix_draft) }
-                                    Scalar { id: "m-uv-scroll-u"  label: "UV scroll U"  value: bind(m_uv_scroll_u)  draft: bind(m_uv_scroll_u_draft) }
-                                    Scalar { id: "m-uv-scroll-v"  label: "UV scroll V"  value: bind(m_uv_scroll_v)  draft: bind(m_uv_scroll_v_draft) }
-                                    Scalar { id: "m-uv-rotation"  label: "UV rotation speed"  value: bind(m_uv_rotation)  draft: bind(m_uv_rotation_draft) }
-                                    // The row chosen is the texture whose UV transform the
-                                    // fields below edit.
-                                    Text { style: Muted  text: "Texture transforms" }
-                                    Table {
-                                        id: "material-textures"
-                                        style: Counts
-                                        label: "Textures"
-                                        rows: material_textures
-                                        row_key: "key"
-                                        selected: bind(material_texture)
-                                        TableColumn { key: "name"  label: "Used for" }
-                                        TableColumn { key: "texture"  label: "Texture"  width: 104 }
-                                    }
-                                    Pair { id: "t-offset"  label: "Offset"  u: bind(t_offset_u)  u_draft: bind(t_offset_u_draft)  v: bind(t_offset_v)  v_draft: bind(t_offset_v_draft) }
-                                    Scalar { id: "t-rotation"  label: "Rotation (radians)"  value: bind(t_rotation)  draft: bind(t_rotation_draft) }
-                                    Pair { id: "t-scale"  label: "Scale"  u: bind(t_scale_u)  u_draft: bind(t_scale_u_draft)  v: bind(t_scale_v)  v_draft: bind(t_scale_v_draft) }
-                                } else {
-                                    Table {
-                                        id: "material-values"
-                                        style: Counts
-                                        label: "Values"
-                                        rows: material_rows
-                                        row_key: "key"
-                                        TableColumn { key: "name"  label: "Field" }
-                                        TableColumn { key: "value"  label: "Value"  width: 140 }
-                                    }
-                                }
-                            } else {
-                                Text { style: Muted  text: "Choose a material to see its values" }
-                            }
-                        }
-                    }
-                    // Diagnostic bones over the scene, and the joints of one
-                    // skeleton, as the native Skeleton section shows them.
-                    Section {
-                        key: "skeleton"
-                        label: "Skeleton"
-                        expanded: bind(skeleton_open)
-                        Column {
-                            style: Section
-                            Checkbox { id: "show-skeleton"  style: Setting  label: "Show bones and joints"  checked: bind(show_skeleton) }
-                            Checkbox { id: "joint-labels"  style: Setting  label: "Joint labels"  checked: bind(joint_labels) }
-                            Text { style: Note  text: "Evaluated USD joints in world space (stage units). Drawn over the scene. External late pose overrides are not shown." }
-                            if skeleton_none {
-                                Text { style: Muted  text: "No skeletons in the stage" }
-                            } else {
-                                Table {
-                                    id: "skeletons"
-                                    style: Counts
-                                    label: "Skeletons"
-                                    rows: skeleton_list
-                                    row_key: "path"
-                                    selected: bind(skeleton)
-                                    TableColumn { key: "path"  label: "Skeleton" }
-                                    TableColumn { key: "joints"  label: "Joints"  width: 64 }
-                                }
-                            }
-                            if skeleton_selected {
-                                Text { id: "skeleton-status"  style: Value  text: skeleton_status }
-                                if skeleton_error != "" {
-                                    Text { id: "skeleton-error"  style: Error  text: skeleton_error }
-                                }
-                                // The chosen row is the joint highlighted in the scene. A model
-                                // has hundreds, so only the rows in view are composed.
-                                Table {
-                                    id: "joints"
-                                    style: LongDense
-                                    label: "Joints"
-                                    rows: joint_rows
-                                    row_key: "key"
-                                    selected: bind(joint)
-                                    virtual_rows: true
-                                    max_height: 240
-                                    TableColumn { key: "joint"  label: "Joint"  width: 4fr }
-                                    TableColumn { key: "parent"  label: "Parent"  width: 3fr }
-                                    TableColumn { key: "world"  label: "World"  width: 116 }
-                                }
-                            } else {
-                                Text { style: Muted  text: "Choose a skeleton to list its joints" }
-                            }
-                        }
-                    }
-                    Section {
-                        key: "frame"
-                        label: "Frame"
-                        expanded: bind(frame_open)
-                        Column {
-                            style: Section
-                            LinePlot { id: "frame-plot"  font: mono  label: "Frame interval"  series: frame_series  unit: "ms"  area_width: 200  area_height: 48 }
-                            Grid {
-                                grid_columns: auto 1fr
-                                grid_auto_rows: auto
-                                column_gap: 12
-                                row_gap: 4
-                                for row in frame_rows {
-                                    Text { key: row.key + "-name"  style: Attribute  text: row.name }
-                                    Text { key: row.key + "-value"  style: Value  text: row.value }
-                                }
-                            }
-                        }
-                    }
-                    // The host's stages, as the native CPU, GPU and Latency
-                    // tables summarize them, in milliseconds.
-                    Section {
-                        key: "timing"
-                        label: "Timing"
-                        expanded: bind(timing_open)
-                        Column {
-                            style: Section
-                            Text { style: Note  text: "CPU stages of the host frame" }
-                            Table {
-                                id: "cpu-timing"
-                                style: Dense
-                                label: "CPU"
-                                rows: cpu_timing
-                                row_key: "key"
-                                TableColumn { key: "name"  label: "ms"  width: 5fr }
-                                TableColumn { key: "mean"  label: "mean"  width: 3fr }
-                                TableColumn { key: "p95"  label: "p95"  width: 3fr }
-                                TableColumn { key: "max"  label: "max"  width: 3fr }
-                                TableColumn { key: "stddev"  label: "stddev"  width: 3fr }
-                            }
-                            Text { style: Note  text: "GPU: the scene frame's parts. Slot wait is for this window to finish reading the image drawn into; copy is the readback or handoff; work is the frame without the slot wait" }
-                            if gpu_timestamps {
-                                Table {
-                                    id: "gpu-timing"
-                                    style: Dense
-                                    label: "GPU"
-                                    rows: gpu_timing
-                                    row_key: "key"
-                                    TableColumn { key: "name"  label: "ms"  width: 5fr }
-                                    TableColumn { key: "mean"  label: "mean"  width: 3fr }
-                                    TableColumn { key: "p95"  label: "p95"  width: 3fr }
-                                    TableColumn { key: "max"  label: "max"  width: 3fr }
-                                    TableColumn { key: "stddev"  label: "stddev"  width: 3fr }
-                                }
-                            } else {
-                                Text { style: Muted  text: "This queue writes no timestamps" }
-                            }
-                            Text { style: Note  text: "Latency: the render call's CPU writes of poses, morph weights and materials, and its shadow fit" }
-                            Table {
-                                id: "latency-timing"
-                                style: Dense
-                                label: "Latency"
-                                rows: latency_timing
-                                row_key: "key"
-                                TableColumn { key: "name"  label: "ms"  width: 5fr }
-                                TableColumn { key: "mean"  label: "mean"  width: 3fr }
-                                TableColumn { key: "p95"  label: "p95"  width: 3fr }
-                                TableColumn { key: "max"  label: "max"  width: 3fr }
-                                TableColumn { key: "stddev"  label: "stddev"  width: 3fr }
-                            }
-                        }
-                    }
-                    Section {
-                        key: "draws"
-                        label: "Draws"
-                        expanded: bind(draws_open)
                         Grid {
+                            id: "identity"
                             grid_columns: auto 1fr
                             grid_auto_rows: auto
                             column_gap: 12
                             row_gap: 4
-                            for row in draw_rows {
-                                Text { key: row.key + "-name"  style: Attribute  text: row.name }
-                                Text { key: row.key + "-value"  style: Value  text: row.value }
+                            Text { style: Attribute  text: "Scene" }
+                            Text { id: "scene-name"  style: Value  text: scene }
+                            Text { style: Attribute  text: "Device" }
+                            Text { style: Value  text: device }
+                            Text { style: Attribute  text: "Target" }
+                            Text { style: Value  text: mode }
+                            Text { style: Attribute  text: "Frame" }
+                            Text { id: "summary"  style: Value  text: summary }
+                        }
+                        Row {
+                            gap: 8
+                            Button { id: "switch"  style: Button  label: "Switch path"  on activate: toon.switch_path }
+                            Text { id: "path"  text: path }
+                        }
+                        if capture != "" {
+                            Text { id: "capture"  style: Note  text: capture }
+                        }
+                        Accordion {
+                            id: "sections"
+                            style: Sections
+                            Section {
+                                key: "rendering"
+                                label: "Rendering"
+                                expanded: bind(rendering_open)
+                                Column {
+                                    style: Section
+                                    RadioGroup {
+                                        id: "msaa"
+                                        style: Setting
+                                        label: "MSAA"
+                                        selected: bind(msaa)
+                                        orientation: horizontal
+                                        Option { key: "x1"  label: "1x" }
+                                        Option { key: "x2"  label: "2x" }
+                                        Option { key: "x4"  label: "4x" }
+                                        Option { key: "x8"  label: "8x" }
+                                    }
+                                    Checkbox { id: "outlines"  style: Setting  label: "Outlines"  checked: bind(outlines) }
+                                    Checkbox { id: "shadows"  style: Setting  label: "Shadows"  checked: bind(shadows) }
+                                    Checkbox { id: "mmd-self-shadow"  style: Setting  label: "MMD self-shadow"  checked: bind(mmd_self_shadow) }
+                                    Checkbox { id: "mmd-morph-tints"  style: Setting  label: "MMD morph tints"  checked: bind(mmd_morph_tints) }
+                                }
+                            }
+                            Section {
+                                key: "background"
+                                label: "Background"
+                                expanded: bind(background_section_open)
+                                Column {
+                                    style: Section
+                                    Checkbox { id: "checkerboard"  style: Setting  label: "Checkerboard"  checked: bind(checkerboard) }
+                                    Text { style: Attribute  text: "Colour" }
+                                    ColorPicker { id: "background"  style: Setting  label: "Colour"  value: bind(background)  open: bind(background_open) }
+                                    if checkerboard {
+                                        Text { style: Attribute  text: "Alternate" }
+                                        ColorPicker { id: "alternate"  style: Setting  label: "Alternate"  value: bind(alternate)  open: bind(alternate_open) }
+                                        Slider { id: "checker-size"  style: Setting  label: "Checker pixels"  value: bind(checker_size)  min: 1  max: 128  step: 1 }
+                                    }
+                                }
+                            }
+                            Section {
+                                key: "shadows"
+                                label: "Shadow views"
+                                expanded: bind(shadows_open)
+                                Column {
+                                    style: Section
+                                    Grid {
+                                        grid_columns: auto 1fr
+                                        grid_auto_rows: auto
+                                        column_gap: 12
+                                        row_gap: 4
+                                        for row in shadow_rows {
+                                            Text { key: row.key + "-name"  style: Attribute  text: row.name }
+                                            Text { key: row.key + "-value"  style: Value  text: row.value }
+                                        }
+                                    }
+                                    RadioGroup {
+                                        id: "shadow-resolution"
+                                        style: Setting
+                                        label: "Resolution"
+                                        selected: bind(shadow_resolution)
+                                        orientation: horizontal
+                                        Option { key: "r512"  label: "512" }
+                                        Option { key: "r1024"  label: "1K" }
+                                        Option { key: "r2048"  label: "2K" }
+                                        Option { key: "r4096"  label: "4K" }
+                                    }
+                                    Slider { id: "depth-bias"  style: Setting  label: "Depth bias (texels)"  value: bind(depth_bias)  min: 0  max: 8  step: 0.25 }
+                                    Slider { id: "normal-bias"  style: Setting  label: "Normal bias (texels)"  value: bind(normal_bias)  min: 0  max: 8  step: 0.25 }
+                                    Slider { id: "filter-radius"  style: Setting  label: "Filter radius (texels)"  value: bind(filter_radius)  min: 0  max: 4  step: 0.25 }
+                                    Button { id: "reset-shadows"  style: Button  label: "Reset shadow settings"  on activate: toon.reset_shadows }
+                                }
+                            }
+                            Section {
+                                key: "lighting"
+                                label: "Lighting and material"
+                                expanded: bind(lighting_open)
+                                Column {
+                                    style: Section
+                                    Checkbox { id: "scene-lights"  style: Setting  label: "Use scene lights"  checked: bind(scene_lights) }
+                                    VectorInput {
+                                        id: "key-direction"
+                                        style: Vector
+                                        label: "Key direction"
+                                        min: -1
+                                        max: 1
+                                        step: 0.05
+                                        Component { key: "x"  label: "X"  draft: bind(key_x_draft)  value: bind(key_x) }
+                                        Component { key: "y"  label: "Y"  draft: bind(key_y_draft)  value: bind(key_y) }
+                                        Component { key: "z"  label: "Z"  draft: bind(key_z_draft)  value: bind(key_z) }
+                                    }
+                                    Slider { id: "direct-strength"  style: Setting  label: "Direct strength"  value: bind(direct_strength)  min: 0  max: 4  step: 0.25 }
+                                    Slider { id: "ambient-strength"  style: Setting  label: "Ambient strength"  value: bind(ambient_strength)  min: 0  max: 4  step: 0.25 }
+                                    Dropdown {
+                                        id: "material-view"
+                                        style: Setting
+                                        label: "Material view"
+                                        selected: bind(material_view)
+                                        open: bind(material_view_open)
+                                        Option { key: "surface"  label: "Surface" }
+                                        Option { key: "base_color"  label: "Base colour" }
+                                        Option { key: "normal"  label: "Normals" }
+                                        Option { key: "direct"  label: "Direct light" }
+                                        Option { key: "ambient"  label: "Ambient" }
+                                        Option { key: "shadow"  label: "Shadow" }
+                                    }
+                                    Button { id: "reset-lighting"  style: Button  label: "Reset lighting and material"  on activate: toon.reset_lighting }
+                                }
+                            }
+                            Section {
+                                key: "animation"
+                                label: "Animation"
+                                expanded: bind(animation_open)
+                                Column {
+                                    style: Section
+                                    if animated {
+                                        // The placeholder face has no angle brackets,
+                                        // so the steps read -1 and +1.
+                                        Row {
+                                            gap: 4
+                                            flex_wrap: wrap
+                                            Button { id: "animation-play"  style: Button  label: play_label  on activate: toon.play }
+                                            Button { id: "animation-start"  style: Button  label: "Start"  on activate: toon.seek_start }
+                                            Button { id: "animation-step-back"  style: Button  label: "Step -1"  on activate: toon.step_back }
+                                            Button { id: "animation-step-forward"  style: Button  label: "Step +1"  on activate: toon.step_forward }
+                                        }
+                                        // A continuous Slider shows the playing time
+                                        // between whole codes; input seeks to whole
+                                        // codes. The line below gives the exact time.
+                                        if time_slider {
+                                            Slider { id: "animation-time"  style: Setting  label: "Time code"  value: bind(time)  min: time_start  max: time_end  step: 1  continuous: true }
+                                        }
+                                        Text { id: "animation-time-line"  style: Value  text: time_line }
+                                        Slider { id: "animation-speed"  style: Setting  label: "Speed"  value: bind(speed)  min: 0.05  max: 4  step: 0.05 }
+                                        Checkbox { id: "animation-loop"  style: Setting  label: "Loop"  checked: bind(loop) }
+                                    } else {
+                                        Text { style: Muted  text: "Open a stage with an authored time range" }
+                                    }
+                                    Text { id: "animation-syncs"  style: Value  text: syncs }
+                                }
+                            }
+                            // Evaluated morph weights, as the native Morphs section
+                            // edits them: a row chooses a mesh, a row of its weights
+                            // one of them, and the Slider overrides that one.
+                            Section {
+                                key: "morphs"
+                                label: "Morphs"
+                                expanded: bind(morphs_open)
+                                Column {
+                                    style: Section
+                                    Text { style: Note  text: "Edit evaluated subshape weights. Release overrides to follow animation." }
+                                    Button { id: "morph-release-all"  style: Button  label: "Release all overrides"  on activate: toon.morph_release_all }
+                                    if morph_none {
+                                        Text { style: Muted  text: "No resident GPU morph weights" }
+                                    } else {
+                                        Table {
+                                            id: "morph-meshes"
+                                            style: Counts
+                                            label: "Meshes"
+                                            rows: morph_meshes
+                                            row_key: "key"
+                                            selected: bind(morph_mesh)
+                                            TableColumn { key: "key"  label: "Mesh" }
+                                            TableColumn { key: "weights"  label: "Weights"  width: 72 }
+                                            TableColumn { key: "state"  label: "State"  width: 80 }
+                                        }
+                                    }
+                                    if morph_selected {
+                                        Text { id: "morph-status"  style: Value  text: morph_status }
+                                        Button { id: "morph-release"  style: Button  label: "Release override"  on activate: toon.morph_release }
+                                        Slider { id: "morph-weight"  style: Setting  label: morph_weight_label  value: bind(morph_weight)  min: 0  max: 1  step: 0.01  continuous: true }
+                                        Table {
+                                            id: "morph-weights"
+                                            style: LongCounts
+                                            label: "Weights"
+                                            rows: morph_rows
+                                            row_key: "key"
+                                            selected: bind(morph_slot)
+                                            virtual_rows: true
+                                            max_height: 240
+                                            TableColumn { key: "name"  label: "Weight" }
+                                            TableColumn { key: "value"  label: "Value"  width: 72 }
+                                        }
+                                    } else {
+                                        Text { style: Muted  text: "Choose a mesh to edit its weights" }
+                                    }
+                                }
+                            }
+                            // Evaluated material values, as the native Materials
+                            // section shows them: MToon's are edited, those of other
+                            // models are listed.
+                            Section {
+                                key: "materials"
+                                label: "Materials"
+                                expanded: bind(materials_open)
+                                Column {
+                                    style: Section
+                                    Text { style: Note  text: "Evaluated material values. Release overrides to follow the scene." }
+                                    Button { id: "material-release-all"  style: Button  label: "Release all material overrides"  on activate: toon.material_release_all }
+                                    if material_none {
+                                        Text { style: Muted  text: "No resident materials" }
+                                    } else {
+                                        Table {
+                                            id: "materials"
+                                            style: Counts
+                                            label: "Materials"
+                                            rows: material_list
+                                            row_key: "key"
+                                            selected: bind(material)
+                                            TableColumn { key: "key"  label: "Material" }
+                                            TableColumn { key: "model"  label: "Model"  width: 112 }
+                                            TableColumn { key: "state"  label: "State"  width: 80 }
+                                        }
+                                    }
+                                    if material_selected {
+                                        Text { id: "material-status"  style: Value  text: material_status }
+                                        for line in material_lines {
+                                            Text { style: Value  text: line }
+                                        }
+                                        Button { id: "material-release"  style: Button  label: "Release material override"  on activate: toon.material_release }
+                                        if material_editable {
+                                            Colour { id: "m-base-color"  label: "Base colour (linear)"  r: bind(m_base_color_r)  r_draft: bind(m_base_color_r_draft)  g: bind(m_base_color_g)  g_draft: bind(m_base_color_g_draft)  b: bind(m_base_color_b)  b_draft: bind(m_base_color_b_draft) }
+                                            Scalar { id: "m-alpha"  label: "Alpha"  value: bind(m_alpha)  draft: bind(m_alpha_draft) }
+                                            Scalar { id: "m-alpha-cutoff"  label: "Alpha cutoff"  value: bind(m_alpha_cutoff)  draft: bind(m_alpha_cutoff_draft) }
+                                            Colour { id: "m-emissive"  label: "Emission (linear)"  r: bind(m_emissive_r)  r_draft: bind(m_emissive_r_draft)  g: bind(m_emissive_g)  g_draft: bind(m_emissive_g_draft)  b: bind(m_emissive_b)  b_draft: bind(m_emissive_b_draft) }
+                                            Scalar { id: "m-normal-scale"  label: "Normal scale"  value: bind(m_normal_scale)  draft: bind(m_normal_scale_draft) }
+                                            Scalar { id: "m-outline-width"  label: "Outline width"  value: bind(m_outline_width)  draft: bind(m_outline_width_draft) }
+                                            Colour { id: "m-outline-color"  label: "Outline colour (linear)"  r: bind(m_outline_color_r)  r_draft: bind(m_outline_color_r_draft)  g: bind(m_outline_color_g)  g_draft: bind(m_outline_color_g_draft)  b: bind(m_outline_color_b)  b_draft: bind(m_outline_color_b_draft) }
+                                            Text { style: Muted  text: "MToon" }
+                                            Colour { id: "m-shade-color"  label: "Shade colour"  r: bind(m_shade_color_r)  r_draft: bind(m_shade_color_r_draft)  g: bind(m_shade_color_g)  g_draft: bind(m_shade_color_g_draft)  b: bind(m_shade_color_b)  b_draft: bind(m_shade_color_b_draft) }
+                                            Scalar { id: "m-shading-shift"  label: "Shading shift"  value: bind(m_shading_shift)  draft: bind(m_shading_shift_draft) }
+                                            Scalar { id: "m-shift-scale"  label: "Shift texture scale"  value: bind(m_shift_scale)  draft: bind(m_shift_scale_draft) }
+                                            Scalar { id: "m-toony"  label: "Toony"  value: bind(m_toony)  draft: bind(m_toony_draft) }
+                                            Scalar { id: "m-gi-equalization"  label: "GI equalization"  value: bind(m_gi_equalization)  draft: bind(m_gi_equalization_draft) }
+                                            Colour { id: "m-matcap"  label: "MatCap colour"  r: bind(m_matcap_r)  r_draft: bind(m_matcap_r_draft)  g: bind(m_matcap_g)  g_draft: bind(m_matcap_g_draft)  b: bind(m_matcap_b)  b_draft: bind(m_matcap_b_draft) }
+                                            Colour { id: "m-rim-color"  label: "Rim colour"  r: bind(m_rim_color_r)  r_draft: bind(m_rim_color_r_draft)  g: bind(m_rim_color_g)  g_draft: bind(m_rim_color_g_draft)  b: bind(m_rim_color_b)  b_draft: bind(m_rim_color_b_draft) }
+                                            Scalar { id: "m-rim-power"  label: "Rim power"  value: bind(m_rim_power)  draft: bind(m_rim_power_draft) }
+                                            Scalar { id: "m-rim-lift"  label: "Rim lift"  value: bind(m_rim_lift)  draft: bind(m_rim_lift_draft) }
+                                            Scalar { id: "m-rim-mix"  label: "Rim lighting mix"  value: bind(m_rim_mix)  draft: bind(m_rim_mix_draft) }
+                                            Scalar { id: "m-outline-mix"  label: "Outline lighting mix"  value: bind(m_outline_mix)  draft: bind(m_outline_mix_draft) }
+                                            Scalar { id: "m-uv-scroll-u"  label: "UV scroll U"  value: bind(m_uv_scroll_u)  draft: bind(m_uv_scroll_u_draft) }
+                                            Scalar { id: "m-uv-scroll-v"  label: "UV scroll V"  value: bind(m_uv_scroll_v)  draft: bind(m_uv_scroll_v_draft) }
+                                            Scalar { id: "m-uv-rotation"  label: "UV rotation speed"  value: bind(m_uv_rotation)  draft: bind(m_uv_rotation_draft) }
+                                            // The row chosen is the texture whose UV transform the
+                                            // fields below edit.
+                                            Text { style: Muted  text: "Texture transforms" }
+                                            Table {
+                                                id: "material-textures"
+                                                style: Counts
+                                                label: "Textures"
+                                                rows: material_textures
+                                                row_key: "key"
+                                                selected: bind(material_texture)
+                                                TableColumn { key: "name"  label: "Used for" }
+                                                TableColumn { key: "texture"  label: "Texture"  width: 104 }
+                                            }
+                                            Pair { id: "t-offset"  label: "Offset"  u: bind(t_offset_u)  u_draft: bind(t_offset_u_draft)  v: bind(t_offset_v)  v_draft: bind(t_offset_v_draft) }
+                                            Scalar { id: "t-rotation"  label: "Rotation (radians)"  value: bind(t_rotation)  draft: bind(t_rotation_draft) }
+                                            Pair { id: "t-scale"  label: "Scale"  u: bind(t_scale_u)  u_draft: bind(t_scale_u_draft)  v: bind(t_scale_v)  v_draft: bind(t_scale_v_draft) }
+                                        } else {
+                                            Table {
+                                                id: "material-values"
+                                                style: Counts
+                                                label: "Values"
+                                                rows: material_rows
+                                                row_key: "key"
+                                                TableColumn { key: "name"  label: "Field" }
+                                                TableColumn { key: "value"  label: "Value"  width: 140 }
+                                            }
+                                        }
+                                    } else {
+                                        Text { style: Muted  text: "Choose a material to see its values" }
+                                    }
+                                }
+                            }
+                            // Diagnostic bones over the scene, and the joints of one
+                            // skeleton, as the native Skeleton section shows them.
+                            Section {
+                                key: "skeleton"
+                                label: "Skeleton"
+                                expanded: bind(skeleton_open)
+                                Column {
+                                    style: Section
+                                    Checkbox { id: "show-skeleton"  style: Setting  label: "Show bones and joints"  checked: bind(show_skeleton) }
+                                    Checkbox { id: "joint-labels"  style: Setting  label: "Joint labels"  checked: bind(joint_labels) }
+                                    Text { style: Note  text: "Evaluated USD joints in world space (stage units). Drawn over the scene. External late pose overrides are not shown." }
+                                    if skeleton_none {
+                                        Text { style: Muted  text: "No skeletons in the stage" }
+                                    } else {
+                                        Table {
+                                            id: "skeletons"
+                                            style: Counts
+                                            label: "Skeletons"
+                                            rows: skeleton_list
+                                            row_key: "path"
+                                            selected: bind(skeleton)
+                                            TableColumn { key: "path"  label: "Skeleton" }
+                                            TableColumn { key: "joints"  label: "Joints"  width: 64 }
+                                        }
+                                    }
+                                    if skeleton_selected {
+                                        Text { id: "skeleton-status"  style: Value  text: skeleton_status }
+                                        if skeleton_error != "" {
+                                            Text { id: "skeleton-error"  style: Error  text: skeleton_error }
+                                        }
+                                        // The chosen row is the joint highlighted in the scene. A model
+                                        // has hundreds, so only the rows in view are composed.
+                                        Table {
+                                            id: "joints"
+                                            style: LongDense
+                                            label: "Joints"
+                                            rows: joint_rows
+                                            row_key: "key"
+                                            selected: bind(joint)
+                                            virtual_rows: true
+                                            max_height: 240
+                                            TableColumn { key: "joint"  label: "Joint"  width: 4fr }
+                                            TableColumn { key: "parent"  label: "Parent"  width: 3fr }
+                                            TableColumn { key: "world"  label: "World"  width: 116 }
+                                        }
+                                    } else {
+                                        Text { style: Muted  text: "Choose a skeleton to list its joints" }
+                                    }
+                                }
+                            }
+                            Section {
+                                key: "frame"
+                                label: "Frame"
+                                expanded: bind(frame_open)
+                                Column {
+                                    style: Section
+                                    LinePlot { id: "frame-plot"  font: mono  label: "Frame interval"  series: frame_series  unit: "ms"  area_width: 200  area_height: 48 }
+                                    Grid {
+                                        grid_columns: auto 1fr
+                                        grid_auto_rows: auto
+                                        column_gap: 12
+                                        row_gap: 4
+                                        for row in frame_rows {
+                                            Text { key: row.key + "-name"  style: Attribute  text: row.name }
+                                            Text { key: row.key + "-value"  style: Value  text: row.value }
+                                        }
+                                    }
+                                }
+                            }
+                            // The host's stages, as the native CPU, GPU and Latency
+                            // tables summarize them, in milliseconds.
+                            Section {
+                                key: "timing"
+                                label: "Timing"
+                                expanded: bind(timing_open)
+                                Column {
+                                    style: Section
+                                    Text { style: Note  text: "CPU stages of the host frame" }
+                                    Table {
+                                        id: "cpu-timing"
+                                        style: Dense
+                                        label: "CPU"
+                                        rows: cpu_timing
+                                        row_key: "key"
+                                        TableColumn { key: "name"  label: "ms"  width: 5fr }
+                                        TableColumn { key: "mean"  label: "mean"  width: 3fr }
+                                        TableColumn { key: "p95"  label: "p95"  width: 3fr }
+                                        TableColumn { key: "max"  label: "max"  width: 3fr }
+                                        TableColumn { key: "stddev"  label: "stddev"  width: 3fr }
+                                    }
+                                    Text { style: Note  text: "GPU: the scene frame's parts. Slot wait is for this window to finish reading the image drawn into; copy is the readback or handoff; work is the frame without the slot wait" }
+                                    if gpu_timestamps {
+                                        Table {
+                                            id: "gpu-timing"
+                                            style: Dense
+                                            label: "GPU"
+                                            rows: gpu_timing
+                                            row_key: "key"
+                                            TableColumn { key: "name"  label: "ms"  width: 5fr }
+                                            TableColumn { key: "mean"  label: "mean"  width: 3fr }
+                                            TableColumn { key: "p95"  label: "p95"  width: 3fr }
+                                            TableColumn { key: "max"  label: "max"  width: 3fr }
+                                            TableColumn { key: "stddev"  label: "stddev"  width: 3fr }
+                                        }
+                                    } else {
+                                        Text { style: Muted  text: "This queue writes no timestamps" }
+                                    }
+                                    Text { style: Note  text: "Latency: the render call's CPU writes of poses, morph weights and materials, and its shadow fit" }
+                                    Table {
+                                        id: "latency-timing"
+                                        style: Dense
+                                        label: "Latency"
+                                        rows: latency_timing
+                                        row_key: "key"
+                                        TableColumn { key: "name"  label: "ms"  width: 5fr }
+                                        TableColumn { key: "mean"  label: "mean"  width: 3fr }
+                                        TableColumn { key: "p95"  label: "p95"  width: 3fr }
+                                        TableColumn { key: "max"  label: "max"  width: 3fr }
+                                        TableColumn { key: "stddev"  label: "stddev"  width: 3fr }
+                                    }
+                                }
+                            }
+                            Section {
+                                key: "draws"
+                                label: "Draws"
+                                expanded: bind(draws_open)
+                                Grid {
+                                    grid_columns: auto 1fr
+                                    grid_auto_rows: auto
+                                    column_gap: 12
+                                    row_gap: 4
+                                    for row in draw_rows {
+                                        Text { key: row.key + "-name"  style: Attribute  text: row.name }
+                                        Text { key: row.key + "-value"  style: Value  text: row.value }
+                                    }
+                                }
+                            }
+                            Section {
+                                key: "uploads"
+                                label: "Uploads"
+                                expanded: bind(uploads_open)
+                                Table {
+                                    id: "uploads"
+                                    style: Counts
+                                    label: "Uploads"
+                                    rows: upload_rows
+                                    row_key: "key"
+                                    TableColumn { key: "name"  label: "Kind" }
+                                    TableColumn { key: "last"  label: "Last"  width: 56 }
+                                    TableColumn { key: "session"  label: "Session"  width: 72 }
+                                }
+                            }
+                            Section {
+                                key: "session"
+                                label: "Session"
+                                expanded: bind(session_open)
+                                Grid {
+                                    grid_columns: auto 1fr
+                                    grid_auto_rows: auto
+                                    column_gap: 12
+                                    row_gap: 4
+                                    for row in session_rows {
+                                        Text { key: row.key + "-name"  style: Attribute  text: row.name }
+                                        Text { key: row.key + "-value"  style: Value  text: row.value }
+                                    }
+                                }
                             }
                         }
+                        Text { id: "help"  style: Muted  text: "Right drag: orbit\nMiddle drag: pan\nWheel: zoom\nF: frame the scene\nR: reset view\n1 2 4 8: MSAA\nO: hide or show the UI\nP: capture the scene\nSpace: switch path" }
                     }
-                    Section {
-                        key: "uploads"
-                        label: "Uploads"
-                        expanded: bind(uploads_open)
-                        Table {
-                            id: "uploads"
-                            style: Counts
-                            label: "Uploads"
-                            rows: upload_rows
-                            row_key: "key"
-                            TableColumn { key: "name"  label: "Kind" }
-                            TableColumn { key: "last"  label: "Last"  width: 56 }
-                            TableColumn { key: "session"  label: "Session"  width: 72 }
-                        }
-                    }
-                    Section {
-                        key: "session"
-                        label: "Session"
-                        expanded: bind(session_open)
-                        Grid {
-                            grid_columns: auto 1fr
-                            grid_auto_rows: auto
-                            column_gap: 12
-                            row_gap: 4
-                            for row in session_rows {
-                                Text { key: row.key + "-name"  style: Attribute  text: row.name }
-                                Text { key: row.key + "-value"  style: Value  text: row.value }
-                            }
-                        }
+                    VerticalScrollbar {
+                        id: "inspector-scrollbar"
+                        label: "Inspector scroll"
+                        target: "inspector"
+                        on activate: toon.scroll
+                        hovered: scrollbar_hovered
+                        focused: scrollbar_focused
                     }
                 }
-                Text { id: "help"  style: Muted  text: "Right drag: orbit\nMiddle drag: pan\nWheel: zoom\nF: reset view\nSpace: switch path" }
-            }
-            VerticalScrollbar {
-                id: "inspector-scrollbar"
-                label: "Inspector scroll"
-                target: "inspector"
-                on activate: toon.scroll
-                hovered: scrollbar_hovered
-                focused: scrollbar_focused
-            }
-        }
-        // The scene: the host binds each frame's image to the "scene" slot,
-        // and the camera toolbar floats over its top left corner.
-        ExternalTextureView {
-            id: "scene"
-            label: "Scene"
-            texture: "scene"
-            Row {
-                id: "toolbar"
-                style: Toolbar
-                stack_horizontal: start
-                stack_vertical: start
-                Button { id: "reset"  style: Button  label: "Reset"  on activate: toon.reset_camera }
-                Button { id: "zoom-in"  style: Button  label: "+"  on activate: toon.zoom_in }
-                Button { id: "zoom-out"  style: Button  label: "-"  on activate: toon.zoom_out }
+                // The scene: the host binds each frame's image to the "scene" slot,
+                // and the camera toolbar floats over its top left corner.
+                ExternalTextureView {
+                    id: "scene"
+                    label: "Scene"
+                    texture: "scene"
+                    Row {
+                        id: "toolbar"
+                        style: Toolbar
+                        stack_horizontal: start
+                        stack_vertical: start
+                        Button { id: "reset"  style: Button  label: "Reset"  on activate: toon.reset_camera }
+                        Button { id: "zoom-in"  style: Button  label: "+"  on activate: toon.zoom_in }
+                        Button { id: "zoom-out"  style: Button  label: "-"  on activate: toon.zoom_out }
+                    }
+                }
             }
         }
     }

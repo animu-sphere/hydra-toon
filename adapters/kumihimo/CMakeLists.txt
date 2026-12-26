@@ -39,6 +39,7 @@ kumihimo_add_documents(toon-kumihimo-panel ROOT views FILES views/workspace.kumi
 
 add_executable(toon-kumihimo-host
   src/main.cpp
+  src/checkerboard.cpp
   ../viewport/src/camera.cpp
   ../viewport/src/hydra_scene.cpp
   ../viewport/src/playback.cpp
@@ -56,10 +57,13 @@ target_link_libraries(toon-kumihimo-host PRIVATE
 target_compile_features(toon-kumihimo-host PRIVATE cxx_std_20)
 target_compile_definitions(toon-kumihimo-host PRIVATE NOMINMAX
   _SILENCE_CXX20_OLD_SHARED_PTR_ATOMIC_SUPPORT_DEPRECATION_WARNING)
-add_dependencies(toon-kumihimo-host toon-renderer-shaders)
+# The checkerboard behind the scene pane, which the host draws itself.
+include(ToonShaders)
+toon_add_shader_library(toon-kumihimo-host-shaders present/checkerboard.slang)
+add_dependencies(toon-kumihimo-host toon-renderer-shaders toon-kumihimo-host-shaders)
 
-# Kumihimo's SPIR-V beside the executable; the host reads it and passes the
-# words to Kumihimo.
+# Kumihimo's SPIR-V beside the executable, with the checkerboard's; the host
+# reads it and passes Kumihimo's words on.
 add_custom_command(TARGET toon-kumihimo-host POST_BUILD
   COMMAND "${CMAKE_COMMAND}" -E make_directory
     "$<TARGET_FILE_DIR:toon-kumihimo-host>/kumihimo-shaders"
@@ -68,6 +72,7 @@ add_custom_command(TARGET toon-kumihimo-host POST_BUILD
     "${TOON_KUMIHIMO_SHADERS}/primitive.batch.spv"
     "${TOON_KUMIHIMO_SHADERS}/primitive.fragment.spv"
     "${TOON_KUMIHIMO_SHADERS}/primitive.image.spv"
+    ${TOON_SHADER_SPVS}
     "$<TARGET_FILE_DIR:toon-kumihimo-host>/kumihimo-shaders"
   VERBATIM)
 
