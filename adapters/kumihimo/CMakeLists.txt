@@ -42,6 +42,7 @@ add_executable(toon-kumihimo-host
   ../viewport/src/camera.cpp
   ../viewport/src/hydra_scene.cpp
   ../viewport/src/playback.cpp
+  ../viewport/src/scene_counts.cpp
   ../viewport/src/skeleton_debug.cpp
   ../viewport/src/telemetry.cpp)
 toon_configure_warnings(toon-kumihimo-host)

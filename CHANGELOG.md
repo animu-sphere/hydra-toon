@@ -10,6 +10,12 @@ version has a record in [docs/releases/](docs/releases/README.md).
 
 ### Changed
 
+- `toon-kumihimo-host` edits the offset, rotation and scale of an MToon
+  material's nine textures, and lists the textures of other models and MMD's
+  texture, sphere and toon tints. Its Draws section counts mesh parts and
+  materials by shading model, and Session counts swapchain recreates and MSAA
+  changes. Renderer report 130 records the checks.
+
 - Avatar-state diagnostic export retains capability versions and complete
   source/actor/evaluator and clock provenance for the runtime owner's parity comparison.
   The generated consumer probe includes shared channel names across sources/actors

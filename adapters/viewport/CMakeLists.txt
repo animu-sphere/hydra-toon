@@ -34,6 +34,7 @@ set(_viewport_sources
   src/main.cpp
   src/overlay.cpp
   src/playback.cpp
+  src/scene_counts.cpp
   src/skeleton_debug.cpp
   src/telemetry.cpp
   src/window_glfw.cpp)

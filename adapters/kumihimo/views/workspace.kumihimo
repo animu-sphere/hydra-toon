@@ -32,6 +32,22 @@ component Colour {
     }
 }
 
+component Pair {
+    prop label: string
+    prop u: binding<number>
+    prop u_draft: binding<text_edit>
+    prop v: binding<number>
+    prop v_draft: binding<text_edit>
+    VectorInput {
+        id: "field"
+        style: Vector
+        label: label
+        step: 0.01
+        Component { key: "u"  label: "U"  draft: bind(u_draft)  value: bind(u) }
+        Component { key: "v"  label: "V"  draft: bind(v_draft)  value: bind(v) }
+    }
+}
+
 view Workspace {
     input scene: string
     input open_error: string
@@ -193,6 +209,18 @@ view Workspace {
     binding m_uv_scroll_v_draft: text_edit
     binding m_uv_rotation: float
     binding m_uv_rotation_draft: text_edit
+    input material_textures: list<record>
+    binding material_texture: string
+    binding t_offset_u: float
+    binding t_offset_u_draft: text_edit
+    binding t_offset_v: float
+    binding t_offset_v_draft: text_edit
+    binding t_rotation: float
+    binding t_rotation_draft: text_edit
+    binding t_scale_u: float
+    binding t_scale_u_draft: text_edit
+    binding t_scale_v: float
+    binding t_scale_v_draft: text_edit
     command toon.switch_path
     command toon.open_file
     command toon.reset_camera
@@ -496,6 +524,22 @@ view Workspace {
                                     Scalar { id: "m-uv-scroll-u"  label: "UV scroll U"  value: bind(m_uv_scroll_u)  draft: bind(m_uv_scroll_u_draft) }
                                     Scalar { id: "m-uv-scroll-v"  label: "UV scroll V"  value: bind(m_uv_scroll_v)  draft: bind(m_uv_scroll_v_draft) }
                                     Scalar { id: "m-uv-rotation"  label: "UV rotation speed"  value: bind(m_uv_rotation)  draft: bind(m_uv_rotation_draft) }
+                                    // The row chosen is the texture whose UV transform the
+                                    // fields below edit.
+                                    Text { style: Muted  text: "Texture transforms" }
+                                    Table {
+                                        id: "material-textures"
+                                        style: Counts
+                                        label: "Textures"
+                                        rows: material_textures
+                                        row_key: "key"
+                                        selected: bind(material_texture)
+                                        TableColumn { key: "name"  label: "Used for" }
+                                        TableColumn { key: "texture"  label: "Texture"  width: 104 }
+                                    }
+                                    Pair { id: "t-offset"  label: "Offset"  u: bind(t_offset_u)  u_draft: bind(t_offset_u_draft)  v: bind(t_offset_v)  v_draft: bind(t_offset_v_draft) }
+                                    Scalar { id: "t-rotation"  label: "Rotation (radians)"  value: bind(t_rotation)  draft: bind(t_rotation_draft) }
+                                    Pair { id: "t-scale"  label: "Scale"  u: bind(t_scale_u)  u_draft: bind(t_scale_u_draft)  v: bind(t_scale_v)  v_draft: bind(t_scale_v_draft) }
                                 } else {
                                     Table {
                                         id: "material-values"

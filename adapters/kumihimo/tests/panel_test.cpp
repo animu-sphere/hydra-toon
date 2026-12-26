@@ -343,6 +343,55 @@ void SceneContract() {
   edits = panel.TakeEdits();
   Require(edits.materials.size() == 1 && !edits.materials[0].values,
       "Release all must release the material override");
+
+  // Textures: the chosen row's transform is edited, and no other's.
+  scene.materials[0].parameters_overridden = false;
+  scene.materials[0].material.base_texture.texture = 5;
+  scene.materials[0].material.base_texture.offset = {0.1F, 0.2F};
+  scene.materials[0].material.mtoon.shade_texture.texture = 6;
+  scene.materials[0].material.mtoon.shade_texture.offset = {0.1F, 0.7F};
+  panel.Update(state, size);
+  const auto type = [&](const char* id, const char* text) {
+    focus(id);
+    (void)event(KeyDown{Key::end});
+    for (int i = 0; i < 8; ++i) (void)event(KeyDown{Key::backspace});
+    (void)event(TextInput{text});
+    (void)event(KeyDown{Key::enter});
+  };
+  focus("material-textures-item-shade");
+  (void)event(Activate{});
+  Require(panel.TakeEdits().empty(), "choosing a texture must not edit it");
+  panel.Update(state, size);
+  type("t-offset/field-u", "0.3");
+  type("t-rotation/field", "1.5");
+  edits = panel.TakeEdits();
+  Require(edits.materials.size() == 2 && edits.materials[1].values, "each committed transform value must override");
+  auto expected = scene.materials[0].material;
+  expected.mtoon.shade_texture.offset = {0.3F, 0.7F};
+  expected.mtoon.shade_texture.rotation = 1.5F;
+  Require(*edits.materials[1].values == expected, "a transform edit must change the chosen texture's transform alone");
+  // Choosing another row then edits that texture's own transform.
+  scene.materials[0].material = expected;
+  panel.Update(state, size);
+  type("t-scale/field-v", "2");
+  focus("material-textures-item-base");
+  (void)event(Activate{});
+  (void)panel.TakeEdits();
+  expected.mtoon.shade_texture.scale.y = 2;
+  scene.materials[0].material = expected;
+  panel.Update(state, size);
+  type("t-offset/field-v", "0.25");
+  edits = panel.TakeEdits();
+  expected.base_texture.offset.y = 0.25F;
+  Require(edits.materials.size() == 1 && *edits.materials[0].values == expected,
+      "the base texture's transform must be edited after its row is chosen");
+
+  // MMD lists its textures and tints; the section edits none of them.
+  scene.materials[0].material.model = Toon::ToonShadingModel::MMD;
+  panel.Update(state, size);
+  Require(panel.bounds("material-values-row-toon_tint_add").size.height > 0 &&
+              panel.bounds("material-values-row-texture_base_offset").size.height > 0,
+      "MMD must list its texture transforms and tints");
   // A material and mesh the scene no longer has are not chosen again when
   // another scene brings their ids back.
   const auto kept = scene;
