@@ -1297,17 +1297,17 @@ private:
   };
 
   // The bones and joints of the stage's skeletons over the scene image, as
-  // the native viewport draws them: projected into the product's pixels,
-  // then into the scene pane's logical box.
+  // the native viewport draws them: projected into the product's texels,
+  // which Kumihimo places in the scene pane.
   std::vector<kumihimo::DrawCommand> SkeletonOverlay(
-      const kumihimo::Rect& content, std::uint32_t width, std::uint32_t height) {
+      const kumihimo::ExternalTextureRequest& request, const kumihimo::ExternalTexture& scene) {
     std::vector<kumihimo::DrawCommand> overlay;
     const auto view = panel_.skeleton_view();
-    if (!view.show || skeletons_.empty() || width == 0 || height == 0) return overlay;
-    const float w = static_cast<float>(width), h = static_cast<float>(height);
-    const float sx = content.size.width / w, sy = content.size.height / h;
-    const auto place = [&](Toon::Float2 pixel) {
-      return kumihimo::Point{content.origin.x + pixel.x * sx, content.origin.y + pixel.y * sy};
+    if (!view.show || skeletons_.empty()) return overlay;
+    const float w = static_cast<float>(scene.size.width), h = static_cast<float>(scene.size.height);
+    // SceneRequest gives only panes with an area, so every texel has a place.
+    const auto place = [&](Toon::Float2 texel) {
+      return kumihimo::external_texture_point(request, scene, {texel.x, texel.y}).value_or(kumihimo::Point{});
     };
     constexpr kumihimo::Color bone{70.0F / 255.0F, 220.0F / 255.0F, 1.0F, 230.0F / 255.0F};
     constexpr kumihimo::Color chosen{1.0F, 230.0F / 255.0F, 60.0F / 255.0F, 1.0F};
@@ -1413,9 +1413,6 @@ private:
     const std::int64_t wait_end = Toon::SteadyNanoseconds();
     OpenRequested();
     draws_.view = camera_->View(static_cast<float>(width) / static_cast<float>(height));
-    const std::int64_t overlay_start = Toon::SteadyNanoseconds();
-    panel_.SetSceneOverlay(SkeletonOverlay(request->content, width, height));
-    const std::int64_t overlay_end = Toon::SteadyNanoseconds();
     // The Inspector's controls, applied as the native viewport applies its
     // overlay's: per-frame values of the draw list.
     const auto settings = panel_.settings();
@@ -1460,8 +1457,12 @@ private:
     }
     result.render_ms = Milliseconds(render_start, Toon::SteadyNanoseconds());
     // The avatar is a premultiplied image in the scene pane, over the clear
-    // colour and under the toolbar.
-    panel_.BindScene({handle}, {width, height});
+    // colour and under the bones and the toolbar.
+    const std::int64_t overlay_start = Toon::SteadyNanoseconds();
+    kumihimo::ExternalTexture scene{"scene", {handle}, {width, height}, {{0, 0}, {1, 1}}, {}};
+    scene.overlay.commands = SkeletonOverlay(*request, scene);
+    panel_.BindScene(std::move(scene));
+    const std::int64_t overlay_end = Toon::SteadyNanoseconds();
 
     const auto& statistics = renderer_->statistics();
     panel_state_.handoff = handoff;
@@ -1837,7 +1838,7 @@ private:
         [](const Toon::MeshSnapshot& mesh) { return mesh.morph_weights && !mesh.morph_weights->empty(); });
     Require(morphing != snapshot_.meshes.end(), "the stage must have a mesh with morph weights");
     const Toon::MeshId morphed = morphing->id;
-    const std::string mesh_button = "morph-mesh-" + std::to_string(morphed);
+    const std::string mesh_button = "morph-meshes-item-" + std::to_string(morphed);
     reveal(mesh_button.c_str(), -1);
     click(mesh_button.c_str());
     reveal("morph-weight", -1);
@@ -1863,7 +1864,7 @@ private:
     reveal("sections-header-materials", -1);
     click("sections-header-materials");
     Require(!snapshot_.materials.empty(), "the stage must have a resident material");
-    const std::string material_button = "material-" + std::to_string(snapshot_.materials.front().id);
+    const std::string material_button = "materials-item-" + std::to_string(snapshot_.materials.front().id);
     reveal(material_button.c_str(), -1);
     click(material_button.c_str());
     (void)Drawn(false);
@@ -1878,12 +1879,18 @@ private:
     (void)Drawn(false);
     Require(!skeletons_.empty() && !skeletons_.front().joints.empty(),
         "the open Skeleton section did not read the stage's skeletons");
-    reveal("skeleton-0", -1);
-    click("skeleton-0");
+    const std::string skeleton_row = "skeletons-item-" + skeletons_.front().path;
+    reveal(skeleton_row.c_str(), -1);
+    click(skeleton_row.c_str());
+    // A press on a joint's row highlights it in the scene.
+    const std::string joint_row = "joints-item-" + std::to_string(skeletons_.front().joints.size() - 1);
+    reveal(joint_row.c_str(), -1);
+    click(joint_row.c_str());
     reveal("show-skeleton", 1);
     click("show-skeleton");
-    Require(panel_.skeleton_view().show && panel_.skeleton_view().skeleton == skeletons_.front().path,
-        "the Skeleton section did not choose the skeleton and draw its bones");
+    Require(panel_.skeleton_view().show && panel_.skeleton_view().skeleton == skeletons_.front().path &&
+                panel_.skeleton_view().joint == skeletons_.front().joints.back().name,
+        "the Skeleton section did not highlight the joint and draw the bones");
     compare("skeleton-shown", true);
     click("show-skeleton");
     reveal("sections-header-skeleton", 1);

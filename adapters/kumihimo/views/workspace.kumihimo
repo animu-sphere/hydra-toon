@@ -99,31 +99,29 @@ view Workspace {
     binding loop: bool
     binding morphs_open: bool
     input morph_meshes: list<record>
+    binding morph_mesh: string
     input morph_selected: bool
     input morph_status: string
-    input morph_slots: bool
-    binding morph_slot: float
-    input morph_slot_max: float
+    binding morph_slot: string
     binding morph_weight: float
     input morph_weight_label: string
     input morph_rows: list<record>
     input morph_none: bool
     binding materials_open: bool
     input material_list: list<record>
+    binding material: string
     input material_none: bool
     binding skeleton_open: bool
     binding show_skeleton: bool
     binding joint_labels: bool
     input skeleton_list: list<record>
+    binding skeleton: string
     input skeleton_none: bool
     input skeleton_selected: bool
     input skeleton_status: string
     input skeleton_error: string
     input joint_rows: list<record>
-    input joint_slider: bool
-    binding joint: float
-    input joint_max: float
-    input joint_label: string
+    binding joint: string
     input material_selected: bool
     input material_editable: bool
     input material_status: string
@@ -207,13 +205,10 @@ view Workspace {
     command toon.seek_start
     command toon.step_back
     command toon.step_forward
-    command toon.morph_select(mesh: number)
     command toon.morph_release
     command toon.morph_release_all
-    command toon.material_select(material: number)
     command toon.material_release
     command toon.material_release_all
-    command toon.skeleton_select(index: number)
     HorizontalSplitPane {
         id: "workspace"
         style: Workspace
@@ -400,8 +395,8 @@ view Workspace {
                         }
                     }
                     // Evaluated morph weights, as the native Morphs section
-                    // edits them: a mesh is chosen from the list, its weights
-                    // are listed, and the Slider overrides the one chosen.
+                    // edits them: a row chooses a mesh, a row of its weights
+                    // one of them, and the Slider overrides that one.
                     Section {
                         key: "morphs"
                         label: "Morphs"
@@ -412,30 +407,32 @@ view Workspace {
                             Button { id: "morph-release-all"  style: Button  label: "Release all overrides"  on activate: toon.morph_release_all }
                             if morph_none {
                                 Text { style: Muted  text: "No resident GPU morph weights" }
-                            }
-                            Column {
-                                gap: 2
-                                for mesh in morph_meshes {
-                                    if mesh.selected {
-                                        Button { key: mesh.key  id: "morph-mesh-" + mesh.key  style: Chosen  label: mesh.label  on activate: toon.morph_select(mesh: mesh.id) }
-                                    } else {
-                                        Button { key: mesh.key  id: "morph-mesh-" + mesh.key  style: Choice  label: mesh.label  on activate: toon.morph_select(mesh: mesh.id) }
-                                    }
+                            } else {
+                                Table {
+                                    id: "morph-meshes"
+                                    style: Counts
+                                    label: "Meshes"
+                                    rows: morph_meshes
+                                    row_key: "key"
+                                    selected: bind(morph_mesh)
+                                    TableColumn { key: "key"  label: "Mesh" }
+                                    TableColumn { key: "weights"  label: "Weights"  width: 72 }
+                                    TableColumn { key: "state"  label: "State"  width: 80 }
                                 }
                             }
                             if morph_selected {
                                 Text { id: "morph-status"  style: Value  text: morph_status }
                                 Button { id: "morph-release"  style: Button  label: "Release override"  on activate: toon.morph_release }
-                                if morph_slots {
-                                    Slider { id: "morph-slot"  style: Setting  label: "Weight slot"  value: bind(morph_slot)  min: 0  max: morph_slot_max  step: 1 }
-                                }
                                 Slider { id: "morph-weight"  style: Setting  label: morph_weight_label  value: bind(morph_weight)  min: 0  max: 1  step: 0.01  continuous: true }
                                 Table {
                                     id: "morph-weights"
                                     style: Counts
                                     label: "Weights"
                                     rows: morph_rows
-                                    row_key: "name"
+                                    row_key: "key"
+                                    selected: bind(morph_slot)
+                                    virtual_rows: true
+                                    max_height: 240
                                     TableColumn { key: "name"  label: "Weight" }
                                     TableColumn { key: "value"  label: "Value"  width: 72 }
                                 }
@@ -457,15 +454,17 @@ view Workspace {
                             Button { id: "material-release-all"  style: Button  label: "Release all material overrides"  on activate: toon.material_release_all }
                             if material_none {
                                 Text { style: Muted  text: "No resident materials" }
-                            }
-                            Column {
-                                gap: 2
-                                for material in material_list {
-                                    if material.selected {
-                                        Button { key: material.key  id: "material-" + material.key  style: Chosen  label: material.label  on activate: toon.material_select(material: material.id) }
-                                    } else {
-                                        Button { key: material.key  id: "material-" + material.key  style: Choice  label: material.label  on activate: toon.material_select(material: material.id) }
-                                    }
+                            } else {
+                                Table {
+                                    id: "materials"
+                                    style: Counts
+                                    label: "Materials"
+                                    rows: material_list
+                                    row_key: "key"
+                                    selected: bind(material)
+                                    TableColumn { key: "key"  label: "Material" }
+                                    TableColumn { key: "model"  label: "Model"  width: 112 }
+                                    TableColumn { key: "state"  label: "State"  width: 80 }
                                 }
                             }
                             if material_selected {
@@ -526,15 +525,16 @@ view Workspace {
                             Text { style: Note  text: "Evaluated USD joints in world space (stage units). Drawn over the scene. External late pose overrides are not shown." }
                             if skeleton_none {
                                 Text { style: Muted  text: "No skeletons in the stage" }
-                            }
-                            Column {
-                                gap: 2
-                                for skeleton in skeleton_list {
-                                    if skeleton.selected {
-                                        Button { key: skeleton.key  id: "skeleton-" + skeleton.key  style: Chosen  label: skeleton.label  on activate: toon.skeleton_select(index: skeleton.index) }
-                                    } else {
-                                        Button { key: skeleton.key  id: "skeleton-" + skeleton.key  style: Choice  label: skeleton.label  on activate: toon.skeleton_select(index: skeleton.index) }
-                                    }
+                            } else {
+                                Table {
+                                    id: "skeletons"
+                                    style: Counts
+                                    label: "Skeletons"
+                                    rows: skeleton_list
+                                    row_key: "path"
+                                    selected: bind(skeleton)
+                                    TableColumn { key: "path"  label: "Skeleton" }
+                                    TableColumn { key: "joints"  label: "Joints"  width: 64 }
                                 }
                             }
                             if skeleton_selected {
@@ -542,18 +542,20 @@ view Workspace {
                                 if skeleton_error != "" {
                                     Text { id: "skeleton-error"  style: Error  text: skeleton_error }
                                 }
-                                if joint_slider {
-                                    Slider { id: "joint"  style: Setting  label: joint_label  value: bind(joint)  min: 0  max: joint_max  step: 1 }
-                                }
+                                // The chosen row is the joint highlighted in the scene. A model
+                                // has hundreds, so only the rows in view are composed.
                                 Table {
                                     id: "joints"
-                                    style: Counts
+                                    style: Dense
                                     label: "Joints"
                                     rows: joint_rows
                                     row_key: "key"
-                                    TableColumn { key: "joint"  label: "Joint" }
-                                    TableColumn { key: "parent"  label: "Parent"  width: 96 }
-                                    TableColumn { key: "world"  label: "World position"  width: 140 }
+                                    selected: bind(joint)
+                                    virtual_rows: true
+                                    max_height: 240
+                                    TableColumn { key: "joint"  label: "Joint"  width: 4fr }
+                                    TableColumn { key: "parent"  label: "Parent"  width: 3fr }
+                                    TableColumn { key: "world"  label: "World"  width: 116 }
                                 }
                             } else {
                                 Text { style: Muted  text: "Choose a skeleton to list its joints" }
@@ -590,7 +592,7 @@ view Workspace {
                             Text { style: Note  text: "CPU stages of the host frame" }
                             Table {
                                 id: "cpu-timing"
-                                style: Timing
+                                style: Dense
                                 label: "CPU"
                                 rows: cpu_timing
                                 row_key: "key"
@@ -604,7 +606,7 @@ view Workspace {
                             if gpu_timestamps {
                                 Table {
                                     id: "gpu-timing"
-                                    style: Timing
+                                    style: Dense
                                     label: "GPU"
                                     rows: gpu_timing
                                     row_key: "key"
@@ -620,7 +622,7 @@ view Workspace {
                             Text { style: Note  text: "Latency: the render call's CPU writes of poses, morph weights and materials, and its shadow fit" }
                             Table {
                                 id: "latency-timing"
-                                style: Timing
+                                style: Dense
                                 label: "Latency"
                                 rows: latency_timing
                                 row_key: "key"

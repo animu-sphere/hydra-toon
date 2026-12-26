@@ -289,7 +289,7 @@ void SceneContract() {
     Require(panel.focused() == id, "focus navigation must reach every scene control");
   };
   panel.Update(state, size);
-  focus("morph-mesh-7");
+  focus("morph-meshes-item-7");
   (void)event(Activate{});
   panel.Update(state, size);
   focus("morph-weight");
@@ -301,12 +301,24 @@ void SceneContract() {
   scene.meshes[0].morph_weights = std::make_shared<std::vector<float>>(*edits.morphs[0].weights);
   scene.meshes[0].morph_weights_overridden = true;
   panel.Update(state, size);
+  // A row of the weights moves the Slider to that weight without an edit.
+  focus("morph-weights-item-1");
+  (void)event(Activate{});
+  Require(panel.TakeEdits().empty(), "choosing a weight must not edit it");
+  panel.Update(state, size);
+  focus("morph-weight");
+  (void)event(Navigate{Direction::right});
+  edits = panel.TakeEdits();
+  Require(edits.morphs.size() == 1 && edits.morphs[0].weights && (*edits.morphs[0].weights)[1] > 0.5F &&
+              (*edits.morphs[0].weights)[0] == (*scene.meshes[0].morph_weights)[0],
+      "the weight Slider must override the weight of the chosen row");
+  panel.Update(state, size);
   focus("morph-release");
   (void)event(Activate{});
   edits = panel.TakeEdits();
   Require(edits.morphs.size() == 1 && !edits.morphs[0].weights, "Release must follow the scene again");
 
-  focus("material-3");
+  focus("materials-item-3");
   (void)event(Activate{});
   panel.Update(state, size);
   focus("m-alpha/field");
@@ -331,13 +343,27 @@ void SceneContract() {
   edits = panel.TakeEdits();
   Require(edits.materials.size() == 1 && !edits.materials[0].values,
       "Release all must release the material override");
+  // A material and mesh the scene no longer has are not chosen again when
+  // another scene brings their ids back.
+  const auto kept = scene;
+  scene = {};
+  panel.Update(state, size);
+  scene = kept;
+  panel.Update(state, size);
+  bool shown = true;
+  try {
+    (void)panel.bounds("material-status");
+  } catch (const std::runtime_error&) {
+    shown = false;
+  }
+  Require(!shown, "a material that left the scene must leave the section");
 }
 
 } // namespace
 
 // Skeleton: the section lists the skeletons it is given, the chosen one's
-// joints and the highlighted joint, and the host's overlay is painted right
-// after the scene image, inside its rect.
+// joints and the highlighted joint, and the scene's overlay is painted over
+// its image, placed in the scene pane and under the toolbar.
 void SkeletonContract() {
   using namespace kumihimo;
   toon_kumihimo::Panel panel(4, {}, toon_kumihimo::Sections::closed);
@@ -361,20 +387,41 @@ void SkeletonContract() {
   };
   open.Update(state, size);
   Require(open.skeleton_view().skeleton.empty(), "no joint is highlighted before a skeleton is chosen");
-  focus("skeleton-0");
+  focus("skeletons-item-/Rig/Skel");
   (void)event(Activate{});
   open.Update(state, size);
   auto view = open.skeleton_view();
-  Require(view.skeleton == "/Rig/Skel" && view.joint == "root" && !view.show,
-      "choosing a skeleton highlights its first joint");
-  focus("joint");
-  (void)event(Navigate{Direction::right});
+  Require(view.joint.empty() && !view.show, "choosing a skeleton highlights no joint yet");
+  const Point row = Center(open.bounds("joints-item-1"));
+  (void)event(PointerDown{{1}, row});
+  (void)event(PointerUp{{1}, row});
   open.Update(state, size);
-  Require(open.skeleton_view().joint == "spine", "the joint Slider moves the highlight");
+  view = open.skeleton_view();
+  Require(view.skeleton == "/Rig/Skel" && view.joint == "spine", "a press on a joint's row highlights it");
+  (void)event(Navigate{Direction::down});
+  (void)event(Activate{});
+  open.Update(state, size);
+  Require(open.skeleton_view().joint == "head", "arrows and Enter move the highlight");
   focus("show-skeleton");
   (void)event(Activate{});
   open.Update(state, size);
   Require(open.skeleton_view().show, "the checkbox draws the bones");
+  // A long skeleton composes only the joints in view, and End reaches the last.
+  for (int index = 3; index < 300; ++index)
+    skeletons[0].joints.push_back({"joint" + std::to_string(index), index - 1, {0, 0, 0}});
+  open.Update(state, size);
+  bool composed = true;
+  try {
+    (void)open.bounds("joints-item-150");
+  } catch (const std::runtime_error&) {
+    composed = false;
+  }
+  Require(!composed && open.bounds("joints").size.height <= 240, "a long joint table must stay bounded");
+  focus("joints-item-2");
+  (void)event(KeyDown{Key::end});
+  (void)event(Activate{});
+  open.Update(state, size);
+  Require(open.skeleton_view().joint == "joint299", "End must reach the last joint");
   // The skeleton went away: the highlight goes with it.
   skeletons.clear();
   open.Update(state, size);
@@ -382,25 +429,29 @@ void SkeletonContract() {
 
   const auto request = open.SceneRequest(1.0F);
   Require(request.has_value(), "the scene pane must request a texture");
-  const ImageHandle scene{77};
-  open.BindScene(scene, request->extent);
-  open.Update(state, size);
+  // A dot at the image's centre, placed from its texel.
+  ExternalTexture scene{"scene", ImageHandle{77}, request->extent, {{0, 0}, {1, 1}}, {}};
+  const auto centre = external_texture_point(*request, scene,
+      {static_cast<float>(request->extent.width) / 2, static_cast<float>(request->extent.height) / 2});
+  Require(centre.has_value(), "a texel of the scene must have a place");
   DrawRect dot;
-  dot.rect = {{10, 10}, {4, 4}};
-  open.SetSceneOverlay({dot});
+  dot.rect = {*centre, {4, 4}};
+  dot.color = {1, 0, 1, 1};
+  scene.overlay.commands = {dot};
+  open.BindScene(scene);
+  open.Update(state, size);
   const auto frame = open.Prepare(1.0F, ImageHandle{1000});
   const auto& commands = frame.draw_list.commands;
-  std::size_t at = commands.size();
+  std::size_t image = commands.size(), over = commands.size(), toolbar = 0;
   for (std::size_t index = 0; index < commands.size(); ++index) {
-    const auto* image = std::get_if<DrawImage>(&commands[index]);
-    if (image != nullptr && image->image == scene) at = index;
+    if (const auto* drawn = std::get_if<DrawImage>(&commands[index]); drawn && drawn->image == scene.image)
+      image = index;
+    if (const auto* drawn = std::get_if<DrawRect>(&commands[index])) {
+      if (drawn->color == dot.color) over = index;
+      if (drawn->rect == open.bounds("toolbar")) toolbar = index;
+    }
   }
-  Require(at + 3 < commands.size(), "the scene image must be painted");
-  const auto* clip = std::get_if<PushClip>(&commands[at + 1]);
-  Require(clip != nullptr && clip->rect == std::get<DrawImage>(commands[at]).rect &&
-              std::get_if<DrawRect>(&commands[at + 2]) != nullptr &&
-              std::holds_alternative<PopClip>(commands[at + 3]),
-      "the overlay must follow the scene image inside its rect");
+  Require(image < over && over < toolbar, "the overlay must paint over the scene image and under the toolbar");
 }
 
 // Timing: the tables follow the host's summaries only when their revision

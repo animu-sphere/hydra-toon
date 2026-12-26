@@ -700,7 +700,7 @@ downloads the pinned Dawn and DXC releases at configure time and adds
 WebGPU CTests; `webgpu-usd` adds the Hydra adapter, so the WebGPU viewport
 opens USD stages, and the USD parity and cost CTests. No other intent and
 not the published package links Dawn. The `kumihimo-usd` intent fetches the
-pinned Kumihimo v0.10.0 commit at configure time and adds `toon-kumihimo-host`,
+pinned Kumihimo v0.11.0 commit at configure time and adds `toon-kumihimo-host`,
 its window-free UI contract and 1x/4x native smokes. `panel.*` owns the Runtime
 mounting the views, their states and commands, logical layout and input, and
 binds each frame's scene image to the view's `scene` slot; `main.cpp` owns

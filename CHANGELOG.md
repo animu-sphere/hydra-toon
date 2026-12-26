@@ -15,6 +15,14 @@ version has a record in [docs/releases/](docs/releases/README.md).
   The generated consumer probe includes shared channel names across sources/actors
   and nonidentity clock mappings.
 
+- `toon-kumihimo-host` moves to Kumihimo v0.11.0, which resolved Kumihimo
+  #566–#568. Meshes, morph weights, materials, skeletons and joints are
+  chosen by pressing their table rows, so a joint is highlighted in the scene
+  from its row. The bones are painted through the scene texture's own
+  overlay. Long joint and weight tables compose only the rows in view: with
+  300 animated joints an Inspector update takes 2.2 ms instead of 24.4 ms.
+  Renderer report 129 records the checks and lists what is not ported yet.
+
 - `toon-kumihimo-host` moves to Kumihimo v0.10.0 and ports the rest of
   `toon-viewport`'s Telemetry window that needs no new hydra-toon work:
   Open File (button or Ctrl+O), the Morphs, Materials and Skeleton sections

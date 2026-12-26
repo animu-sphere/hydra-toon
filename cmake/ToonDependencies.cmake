@@ -126,7 +126,7 @@ endfunction()
 # (kumihimo::default_fonts), so no font library or file is installed. The
 # HarfBuzz/FreeType module, tests, examples and install rules stay off; its
 # tools are built for kumihimo_view, which checks the host's views at build
-# time. The commit is the v0.10.0 release; bind_image keeps its per-binding
+# time. The commit is the v0.11.0 release; bind_image keeps its per-binding
 # ImageAlpha (HOST-Q2). A pin moves only with a report that reruns the host's
 # smoke. Kumihimo checks its own slangc version and is passed the one this
 # project found. FETCHCONTENT_SOURCE_DIR_KUMIHIMO may name a checkout of the
@@ -150,7 +150,7 @@ function(toon_configure_kumihimo_dependencies)
   set(KUMIHIMO_SLANGC "${TOON_SLANGC_EXECUTABLE}" CACHE FILEPATH "" FORCE)
   FetchContent_Declare(kumihimo
     GIT_REPOSITORY https://github.com/animu-sphere/kumihimo.git
-    GIT_TAG 19b8b77dab685d0a80a45ef4d98c4c2087560f62) # v0.10.0
+    GIT_TAG 16c2d62d549d9f892b7800cba16d5fee70f5b655) # v0.11.0
   FetchContent_MakeAvailable(kumihimo)
   set(TOON_KUMIHIMO_SHADERS "${kumihimo_BINARY_DIR}/backends/vulkan/shaders"
     PARENT_SCOPE)

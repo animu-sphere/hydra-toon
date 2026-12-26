@@ -87,20 +87,6 @@ style Vector {
     part component { font: mono }
 }
 
-// A list entry the section can edit, and the one it edits.
-style Choice {
-    font: ui
-    font_size: 13
-    align: start
-}
-
-style Chosen {
-    font: ui
-    font_size: 13
-    align: start
-    color: token(accent)
-}
-
 // Why a stage did not open.
 style Error {
     font: ui
@@ -113,15 +99,15 @@ style Button {
     font_size: 13
 }
 
-// The uploads table: monospaced counts under the label face's headers.
+// Tables: monospaced values under the label face's headers.
 style Counts {
     font: mono
     part header_label { font: ui }
 }
 
-// The timing tables: five columns in the sidebar, so a smaller size and
-// tighter cells.
-style Timing {
+// The timing and joint tables: columns the sidebar is narrow for, so a
+// smaller size and tighter cells.
+style Dense {
     font: mono
     font_size: 11
     part header_label { font: ui  font_size: 11 }
