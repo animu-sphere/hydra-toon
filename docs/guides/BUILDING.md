@@ -760,7 +760,9 @@ sections:
 - **Background**: the colour behind the scene, or a checkerboard with an
   alternate colour and a cell size in physical pixels.
 - **Shadow views** (open at start): the shadow statistics, resolution, depth
-  and normal bias, filter radius, and Reset.
+  and normal bias, filter radius, Reset, and a picture of each view's depth,
+  black nearest its light. The pictures need the GPU handoff path; closing
+  the section stops the renderer drawing them.
 - **Lighting and material**: scene lights, the key-light direction (X, Y, Z),
   direct and ambient strength, the material view, and Reset.
 - **Animation** (open at start): Play/Pause, Start, Step -1 and Step +1, the
@@ -843,13 +845,15 @@ Inspector offset; the scrollbar does not page on track clicks.
 
 This remains an opt-in, non-installed GPU handoff host, not a replacement for
 `toon-viewport` or its ImGui controls. It does not have the avatar-runtime
-section or the shadow-view previews. Report 129 lists [what is not ported](../reports/renderer/129-2026-12-26-kumihimo-v0110.md#what-is-not-ported)
+section. Report 129 lists [what is not ported](../reports/renderer/129-2026-12-26-kumihimo-v0110.md#what-is-not-ported)
 and what each item needs; [report 130](../reports/renderer/130-2026-12-26-kumihimo-small-ports.md)
 ports the first group,
 [report 131](../reports/renderer/131-2026-12-26-offscreen-pass-statistics.md)
-the statistics by pass and
+the statistics by pass,
 [report 132](../reports/renderer/132-2026-12-26-kumihimo-checkerboard-keys.md)
-the checkerboard and the keys. The letter and digit keys are ignored with
+the checkerboard and the keys, and
+[report 134](../reports/renderer/134-2026-12-26-kumihimo-shadow-views.md)
+the shadow view pictures. The letter and digit keys are ignored with
 Ctrl held and while a text field has the focus. Morphs and Materials edit one chosen entry at a time. Each frame's Inspector update grows with the sections open (about 0.5 ms
 all closed, 1.6 ms all open; report 129). Space switches the path here rather than
 playing. Scene editing, avatar runtime playback and localization are not part
@@ -861,8 +865,8 @@ product through camera controls, divider dragging, window resize, both
 paths, an MSAA change that recreates the renderer, a step to the next
 time code that syncs Hydra once, a morph override without a sync, the
 skeleton overlay drawn and then hidden, Open File of the same stage and
-of a missing one, the checkerboard, and the UI hidden with a capture on each
-path. It also checks the Materials list and the Timing tables,
+of a missing one, the checkerboard, the UI hidden with a capture on each
+path, and the shadow view pictures. It also checks the Materials list and the Timing tables,
 and native
 keyboard activation, a scrollbar thumb drag, UI/camera input isolation and
 capture cancellation. CTest registers 1x and 4x MSAA smokes plus the

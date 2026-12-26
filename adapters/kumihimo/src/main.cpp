@@ -297,6 +297,7 @@ public:
       kumihimo_->retire(kumihimo_frame_);
       for (const auto& [key, handle] : slot_handles_) {
         (void)kumihimo_->unbind_image({handle.handle});
+        if (handle.previews != 0) (void)kumihimo_->unbind_image({handle.previews});
       }
       if (upload_.handle != 0) (void)kumihimo_->unbind_image({upload_.handle});
       for (std::size_t page = 0; page < atlas_.size(); ++page)
@@ -658,6 +659,7 @@ private:
   struct SlotHandle {
     std::uint64_t handle = 0;
     std::uint64_t generation = 0;
+    std::uint64_t previews = 0;  // Its shadow previews, 0 before any.
   };
 
   // --- Setup ---------------------------------------------------------------
@@ -865,10 +867,7 @@ private:
   // After WaitFrame: the old renderer's slots leave Kumihimo before their
   // views go, and its teardown waits for the host's release values.
   void RecreateSceneRenderer(std::uint32_t samples) {
-    for (const auto& [key, slot] : slot_handles_) {
-      Check(kumihimo_->unbind_image({slot.handle}), "unbind old slot");
-    }
-    slot_handles_.clear();
+    UnbindSlots();
     handoff_width_ = handoff_height_ = 0;
     renderer_.reset();
     samples_ = samples;
@@ -894,8 +893,9 @@ private:
     context.fragment_spirv = kumihimo_fragment_;
     context.image_spirv = kumihimo_image_;
     context.batch_vertex_spirv = kumihimo_batch_;
-    // Ring slots, the readback upload and up to 16 glyph atlas pages.
-    context.max_images = 48;
+    // Ring slots and their shadow previews, the readback upload and up to 16
+    // glyph atlas pages.
+    context.max_images = 64;
     context.placeholder_text = true;
     kumihimo_ = std::make_unique<kumihimo::VulkanRenderer>(context);
   }
@@ -1322,26 +1322,38 @@ private:
     Check(vkResetFences(device_, 1, &fence_), "vkResetFences");
     submitted_ = false;
     kumihimo_->retire(kumihimo_frame_);
-    for (auto it = slot_handles_.begin(); it != slot_handles_.end();) {
-      if (it->second.generation != generation_) {
-        Check(kumihimo_->unbind_image({it->second.handle}), "unbind old slot");
-        it = slot_handles_.erase(it);
-      } else {
-        ++it;
-      }
-    }
+    UnbindSlots(generation_);
   }
 
-  std::uint64_t HandleFor(const Toon::HandoffImage& image) {
-    const auto key = std::make_pair(image.generation, image.slot);
-    auto found = slot_handles_.find(key);
-    if (found != slot_handles_.end()) return found->second.handle;
+  // Takes every slot's images out of Kumihimo but those of generation
+  // `kept`; no frame that drew them may be in flight.
+  void UnbindSlots(std::uint64_t kept = 0) {
+    std::erase_if(slot_handles_, [&](const auto& entry) {
+      const SlotHandle& slot = entry.second;
+      if (slot.generation == kept) return false;
+      Check(kumihimo_->unbind_image({slot.handle}), "unbind old slot");
+      if (slot.previews != 0)
+        Check(kumihimo_->unbind_image({slot.previews}), "unbind old slot's previews");
+      return true;
+    });
+  }
+
+  std::uint64_t BindView(std::uintptr_t view) {
     const std::uint64_t handle = next_handle_++;
-    Check(kumihimo_->bind_image({handle}, reinterpret_cast<VkImageView>(image.view), sampler_,
+    Check(kumihimo_->bind_image({handle}, reinterpret_cast<VkImageView>(view), sampler_,
               kumihimo::ImageAlpha::premultiplied),
         "bind handed-off slot");
-    slot_handles_[key] = {handle, image.generation};
     return handle;
+  }
+
+  // The handles of a slot's product and, once a frame drew them, its shadow
+  // previews, which both live as long as the slot.
+  const SlotHandle& HandlesFor(const Toon::HandoffImage& image) {
+    SlotHandle& slot = slot_handles_[{image.generation, image.slot}];
+    if (slot.handle == 0) slot = {BindView(image.view), image.generation, 0};
+    if (slot.previews == 0 && image.shadow_previews.view != 0)
+      slot.previews = BindView(image.shadow_previews.view);
+    return slot;
   }
 
   struct FrameResult {
@@ -1489,7 +1501,7 @@ private:
     draws_.lighting = settings.lighting;
     std::string error;
     Toon::HandoffImage held;
-    std::uint64_t handle = 0;
+    SlotHandle handles;
     const bool handoff = handoff_;
     const bool save = std::exchange(save_capture_, false);
     const std::int64_t render_start = Toon::SteadyNanoseconds();
@@ -1498,32 +1510,39 @@ private:
       // destroy the old slots: their Kumihimo handles go first. WaitFrame
       // retired every frame that drew them.
       if (width != handoff_width_ || height != handoff_height_) {
-        for (const auto& [key, slot] : slot_handles_) {
-          Check(kumihimo_->unbind_image({slot.handle}), "unbind old slot");
-        }
-        slot_handles_.clear();
+        UnbindSlots();
         handoff_width_ = width;
         handoff_height_ = height;
       }
       if (capture || save) renderer_->RequestCapture();
+      Require(renderer_->SetShadowPreviews(panel_.wants_shadow_previews(), error), error);
       Toon::HandoffImage image;
       const auto status = renderer_->RenderHandoff(draws_, width, height, image, error);
       Require(status == Toon::HandoffStatus::Rendered, "RenderHandoff: " + error);
       Require(renderer_->Acquire(held), "no handed-off frame to acquire");
       generation_ = held.generation;
-      handle = HandleFor(held);
+      handles = HandlesFor(held);
     } else {
       Require(renderer_->Render(draws_, width, height, color_, depth_, error), error);
       EnsureUpload(width, height);
-      handle = upload_.handle;
+      handles.handle = upload_.handle;
     }
     result.render_ms = Milliseconds(render_start, Toon::SteadyNanoseconds());
     // The avatar is a premultiplied image in the scene pane, over the
     // background and under the bones and the toolbar.
     const std::int64_t overlay_start = Toon::SteadyNanoseconds();
-    kumihimo::ExternalTexture scene{"scene", {handle}, {width, height}, {{0, 0}, {1, 1}}, {}};
+    kumihimo::ExternalTexture scene{"scene", {handles.handle}, {width, height}, {{0, 0}, {1, 1}}, {}};
     scene.overlay.commands = SkeletonOverlay(*request, scene);
-    panel_.BindScene(std::move(scene));
+    std::vector<kumihimo::ExternalTexture> textures{std::move(scene)};
+    // The Shadow views section shows each tile of the slot's one preview
+    // image; it lists this frame's views from the next update on.
+    const auto& previews = held.shadow_previews;
+    for (std::uint32_t view = 0; view < previews.count; ++view)
+      textures.push_back({toon_kumihimo::Panel::ShadowSlot(view), {handles.previews},
+          {previews.tile * 2, previews.tile * 2},
+          {{static_cast<float>(view % 2) / 2, static_cast<float>(view / 2) / 2}, {0.5F, 0.5F}}, {}});
+    panel_state_.shadow_tiles.assign(previews.views.begin(), previews.views.begin() + previews.count);
+    panel_.BindTextures(std::move(textures));
     const std::int64_t overlay_end = Toon::SteadyNanoseconds();
 
     const auto& statistics = renderer_->statistics();
@@ -1679,7 +1698,8 @@ private:
       timing_.gpu_frame = statistics.gpu_frame;
       const auto& gpu = statistics.gpu;
       const std::array<double, kGpuRows.size()> times{gpu.uploads, gpu.shadow, gpu.slot_wait,
-          gpu.unlit, gpu.outline, gpu.opaque, gpu.transparent, gpu.resolve, gpu.scene, gpu.copy,
+          gpu.unlit, gpu.outline, gpu.opaque, gpu.transparent, gpu.resolve, gpu.scene,
+          gpu.shadow_previews, gpu.copy,
           statistics.gpu_frame_ms - gpu.slot_wait, statistics.gpu_frame_ms};
       for (std::size_t i = 0; i < times.size(); ++i) timing_.gpu[i].Push(times[i]);
     }
@@ -1963,6 +1983,59 @@ private:
     click("checkerboard");
     click("sections-header-background");
     compare("ui-shown");
+    // The Shadow views section shows each view's tile, an opaque grey with
+    // the casters in it, and is what the renderer draws previews for: on the
+    // readback path a note stands in, and closed or hidden it draws none.
+    const auto shown = [&](const std::string& id) {
+      try {
+        return panel_.bounds(id.c_str()).size.height > 0;
+      } catch (const std::runtime_error&) {
+        return false;
+      }
+    };
+    const auto previewed = [&] {
+      (void)Drawn(false);
+      const auto count = renderer_->handoff_statistics().shadow_previews;
+      (void)Drawn(false);
+      return renderer_->handoff_statistics().shadow_previews != count;
+    };
+    Require(panel_state_.shadow_views > 0 && panel_state_.shadow_tiles.size() == panel_state_.shadow_views,
+        "the stage's shadow views were not handed off as previews");
+    for (std::uint32_t tile = 0; tile < panel_state_.shadow_views; ++tile) {
+      const std::string id = toon_kumihimo::Panel::ShadowSlot(tile);
+      reveal(id.c_str(), -1);
+      const FrameResult frame = Drawn(true);
+      const auto box = Pixels(panel_.bounds(id.c_str()));
+      std::array<std::uint32_t, 256> levels{};
+      for (std::uint32_t y = box.y0 + 1; y + 1 < box.y1; ++y)
+        for (std::uint32_t x = box.x0 + 1; x + 1 < box.x1; ++x) {
+          const auto* texel = &frame.presented[(static_cast<std::size_t>(y) * extent_.width + x) * 4];
+          Require(texel[0] == texel[1] && texel[1] == texel[2], "a shadow view's tile is not grey");
+          ++levels[texel[0]];
+        }
+      const std::uint32_t pixels = (box.x1 - box.x0 - 2) * (box.y1 - box.y0 - 2);
+      Require(levels[255] > 0 && levels[255] < pixels, "a shadow view's tile does not show its casters");
+      std::cout << id << ": " << pixels - levels[255] << " of " << pixels << " pixels nearer than the far side\n";
+      toon_kumihimo::WritePpm((std::filesystem::path(arguments_.smoke) / (id + ".ppm")).string(),
+          frame.presented, extent_.width, extent_.height, format_ == VK_FORMAT_B8G8R8A8_SRGB);
+    }
+    Require(previewed(), "the open section's previews were not drawn");
+    key(VK_SPACE);
+    (void)Drawn(false);
+    (void)Drawn(false);
+    Require(!handoff_ && shown("shadow-note") && !shown(toon_kumihimo::Panel::ShadowSlot(0)),
+        "the readback path must say why it shows no shadow views");
+    key(VK_SPACE);
+    key('O');
+    Require(!previewed(), "previews were drawn for a hidden Inspector");
+    key('O');
+    Require(previewed(), "previews did not come back with the Inspector");
+    reveal("sections-header-shadows", 1);
+    click("sections-header-shadows");
+    Require(!previewed(), "previews were drawn for a closed section");
+    click("sections-header-shadows");
+    Require(previewed() && shown(toon_kumihimo::Panel::ShadowSlot(0)),
+        "previews did not come back with the section");
     // The Animation section's transport: wheel its Step button into view,
     // step to the next time code, which syncs Hydra once, compare that frame,
     // and return to the start.
@@ -2127,6 +2200,7 @@ private:
       Series frame;
       Series render;
       Series gpu;
+      Series previews;
       Series ui;
       std::uint64_t previous = 0;
       std::uint64_t bytes = 0;
@@ -2142,7 +2216,10 @@ private:
         frame.values.push_back(result.frame_ms);
         ui.values.push_back(result.ui_ms);
         render.values.push_back(result.render_ms);
-        if (timed) gpu.values.push_back(statistics.gpu_frame_ms);
+        if (timed) {
+          gpu.values.push_back(statistics.gpu_frame_ms);
+          previews.values.push_back(statistics.gpu.shadow_previews);
+        }
         bytes = statistics.readback_bytes;
       }
       const auto& statistics = renderer_->statistics();
@@ -2157,6 +2234,8 @@ private:
       render.Write(runs, "render_call_ms");
       runs << ",\n      ";
       gpu.Write(runs, "gpu_frame_ms");
+      runs << ",\n      ";
+      previews.Write(runs, "gpu_shadow_previews_ms");
       runs << ",\n      ";
       ui.Write(runs, "ui_update_ms");
       runs << ",\n      ";
@@ -2246,10 +2325,10 @@ private:
   // OffscreenGpuTimes in the native table's names, transparent shortened to
   // fit the default sidebar; work is the frame without its wait for the
   // slot's consumers.
-  static constexpr std::array<std::pair<const char*, const char*>, 12> kGpuRows{{
+  static constexpr std::array<std::pair<const char*, const char*>, 13> kGpuRows{{
       {"uploads", "uploads"}, {"shadow", "shadow"}, {"slot-wait", "slot wait"}, {"unlit", "unlit"},
       {"outline", "outline"}, {"opaque", "opaque"}, {"transparent", "transp."},
-      {"resolve", "resolve"}, {"scene", "scene"}, {"copy", "copy"}, {"work", "work"},
+      {"resolve", "resolve"}, {"scene", "scene"}, {"previews", "previews"}, {"copy", "copy"}, {"work", "work"},
       {"frame", "frame"}}};
   static constexpr std::array<std::pair<const char*, const char*>, 4> kLatencyRows{{
       {"pose", "pose"}, {"morph", "morph"}, {"material", "material"}, {"shadow", "shadow fit"}}};

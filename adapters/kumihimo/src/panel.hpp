@@ -19,6 +19,7 @@
 
 #include <toon/backend.hpp>
 #include <toon/extraction.hpp>
+#include <toon/vulkan_handoff.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -71,6 +72,9 @@ struct PanelState {
   std::uint32_t shadow_resolution = 0;
   std::uint32_t shadow_layers = 0;
   std::uint64_t shadow_memory_bytes = 0;
+  // What each tile of the last frame's shadow previews shows; none on the
+  // readback path, or while the panel does not ask for them.
+  std::vector<Toon::HandoffShadowView> shadow_tiles;
   // Draws of the last frame.
   std::size_t meshes = 0;
   std::size_t lights = 0;
@@ -212,10 +216,16 @@ public:
   // What the scene pane needs from the renderer at `scale`: its content box
   // and the texels that cover it. Nothing while the pane has no area.
   [[nodiscard]] std::optional<kumihimo::ExternalTextureRequest> SceneRequest(float scale) const;
+  // Whether the Shadow views section is on show, so the host should ask the
+  // renderer for its previews.
+  [[nodiscard]] bool wants_shadow_previews() const;
+  // The slot of the Shadow views section that shows tile `view`.
+  [[nodiscard]] static std::string ShadowSlot(std::size_t view);
   // Shows the "scene" slot's image in the scene pane, with the diagnostics
-  // of its overlay over it and the toolbar above both, from the next paint
-  // on; the host binds each frame's image before painting it.
-  void BindScene(kumihimo::ExternalTexture scene);
+  // of its overlay over it and the toolbar above both, and the shadow
+  // previews in theirs, from the next paint on; the host binds each frame's
+  // images before painting it. A slot left out shows nothing.
+  void BindTextures(std::vector<kumihimo::ExternalTexture> textures);
   [[nodiscard]] const kumihimo::UiDrawList& paint() const;
   // The runtime's profile of its updates, recorded only while on. Off by
   // default; it reads no clock while off.

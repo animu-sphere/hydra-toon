@@ -6,6 +6,7 @@ finding gets a new report and a one-line forward note on the old one.
 
 | Report | Subject |
 | --- | --- |
+| [134](134-2026-12-26-kumihimo-shadow-views.md) | GPU handoff policy §13, stage 2: the Kumihimo host shows each shadow view, compared with the native viewport on an avatar; previews off cost no GPU time, three take 0.008 ms; 42/42 CTests |
 | [133](133-2026-12-26-shadow-preview-handoff.md) | GPU handoff policy §13, stage 1: pictures of the shadow views handed off in the product's slot; tiles within one 8-bit step of the projected depths, product and capture unchanged; 42/42, 75/75 and 53/53 CTests |
 | [132](132-2026-12-26-kumihimo-checkerboard-keys.md) | Kumihimo host: checkerboard background with its alternate colour and cell size; F, R, O, P and 1/2/4/8 keys; captures without the UI; 42/42 CTests, 1x/4x window comparisons at most 1 step apart |
 | [131](131-2026-12-26-offscreen-pass-statistics.md) | `OffscreenStatistics` gains draws by part of the scene pass (Vulkan, WebGPU) and GPU time by part of the frame with the slot wait apart (Vulkan); shown in the Kumihimo host, whose long tables keep their headers; 42/42, 75/75 and 53/53 CTests; no timestamp cost beyond the noise |
