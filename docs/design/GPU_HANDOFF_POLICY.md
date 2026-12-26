@@ -26,7 +26,8 @@ owner: hydra-toon
 > [report 100](../reports/renderer/100-2026-10-25-handoff-acceptance.md).
 >
 > §13, shadow view previews, was accepted on 2026-12-26 with HOST-Q4 to
-> HOST-Q6 (§11), after that milestone.
+> HOST-Q6 (§11), after that milestone. §14, live avatars in the Kumihimo
+> host, was accepted on the same day with HOST-Q7 to HOST-Q9.
 
 ## 1. Purpose and decisions
 
@@ -230,6 +231,9 @@ reproducible), validation output, the §8 measurements, and the Kumihimo
 | HOST-Q4 | Whether shadow previews travel with the product's slot or have a ring and descriptor of their own | Settled 2026-12-26: with the slot (§13), so one wait and one release cover both and they always show the same frame. A ring of their own would let a consumer hold a preview without its product, which no consumer asks for |
 | HOST-Q5 | The preview's size, and who chooses it | Settled 2026-12-26: 256 texels on a side of each view, or 128 to 512 as the host asks when it creates the renderer; fixed for the renderer's life, so a slot's image is never replaced while the slot lives |
 | HOST-Q6 | Which depth the grey shows | Settled 2026-12-26: the stored depth, as the viewport's preview shows it. A spot light's perspective depth then lies mostly near white; making it linear would be a change to both previews together |
+| HOST-Q7 | One Kumihimo host that plays both VRM and MMD, or one for each | Settled 2026-12-26: one for each, `toon-kumihimo-vrm` and `toon-kumihimo-mmd` (§14). The published session packages each carry the `AvatarRuntime` CMake package and core, and refuse to be resolved together, so one host would need a combined package from `usd-avatar-runtime` first |
+| HOST-Q8 | How a build finds the session packages | Settled 2026-12-26: from the pins, in the folder `pull_avatar_session.py` fills, so `ost build --profile usd --intent kumihimo-vrm` needs no paths (§14). The alternative is the native hosts' hand-written `CMAKE_PREFIX_PATH` |
+| HOST-Q9 | How the user chooses the motion | Settled 2026-12-26: on the command line, as the native hosts do (§14). A file dialog for it can follow, since it changes no contract |
 
 ## 12. Outside this policy
 
@@ -343,3 +347,67 @@ previews off must cost what it does today.
 
 1. The renderer: the pass, the descriptor and the reference consumer's checks.
 2. The Kumihimo host's section, its smoke and the measurements.
+
+## 14. Live avatars in the Kumihimo host
+
+Live VRM motion with springs, and live MMD motion with physics, in the
+Kumihimo host. The native `toon-viewport-vrm` and `toon-viewport-mmd` have
+both ([building guide](../guides/BUILDING.md#live-vrm-motion-and-springs-in-the-dedicated-viewport)).
+Evaluation stays with `usd-avatar-runtime`
+([integration scope](INTEGRATION_SCOPE_POLICY.md#1-the-rule)): the host
+passes it elapsed time, applies its results and shows its status.
+
+### Hosts and packages
+
+| Host | Session package | Also needs | Intent |
+| --- | --- | --- | --- |
+| `toon-kumihimo-host` | None | Nothing new | `kumihimo-usd`, on `lookdev` as today |
+| `toon-kumihimo-vrm` | `avatarVrmSession` 0.3.0 | Nothing else to build | `kumihimo-vrm`, on `usd` |
+| `toon-kumihimo-mmd` | `avatarMmdSession` 0.4.0 | A deterministic Jolt 5.5.0 SDK, built locally | `kumihimo-mmd`, on `usd` |
+
+- **Pins.** The versions and digests are those of
+  [`avatar-session-pins.json`](../../adapters/viewport/avatar-session-pins.json),
+  shared with the native hosts, so the two hosts of a format cannot differ.
+- **Runtime.** The packages are built for the `usd` runtime, and the MMD
+  owner's refuses `lookdev`.
+- **Finding packages.** `scripts/pull_avatar_session.py` already places each
+  library under its digest. CMake derives those folders from the pins, under
+  one root (`build/avatar-session` by default), and stops with the command to
+  run when one is missing. It downloads nothing itself.
+- **Jolt.** A script builds the SDK from a pinned commit with the settings
+  the physics package checks. It is needed by the MMD host only.
+- **Not ported.** `toon-viewport-avatar`, the provider test host. The VRM
+  session's generated face input covers expressions and LookAt.
+- **Boundary.** All three are opt-in and never installed. The core, the
+  backends and the published package gain no dependency.
+
+### Host behaviour
+
+- **Shared code.** The session code of the native hosts (`vrm_runtime.cpp`,
+  `mmd_runtime.cpp`) is compiled as it is, behind `AvatarRuntime`. Only the
+  frame loop and the panel are this host's.
+- **Frame.** Tick once with the elapsed time, update the scene, apply the
+  result, extract, then apply the newest result again in the late read. The
+  late read never evaluates. Both presentation paths take it.
+- **Controls.** Play, Pause, Reset and Stop, with the state, tick, time,
+  backlog and error, then a section with the runtime's identity, counts,
+  mismatches and diagnostics. Space keeps switching the presentation path.
+- **While live.** The USD transport is not shown, and morph and material
+  overrides are refused with a message, as in the native hosts.
+- **Opening a file.** The new scene's session is started before the shown one
+  is replaced, so a stage the runtime refuses leaves the old one playing.
+
+### Evidence
+
+- The panel's section in the window-free panel test, with no session.
+- The existing smoke, unchanged, in each of the three builds.
+- A live smoke under validation, registered only when local inputs are
+  configured, as for the native hosts: zero refusals and mismatches, one
+  Hydra sync, and presented frames equal to the CPU composite.
+- One VRM and one MMD avatar beside the native host, with the cost of a frame.
+- Avatars, motions and captures stay local and are never committed.
+
+### Stages
+
+1. VRM: the intent, finding packages, the panel section and the host.
+2. MMD: the Jolt script, the host and the physics admission list.
