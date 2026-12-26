@@ -678,6 +678,34 @@ void TimingContract() {
   Require(panel.bounds("cpu-timing").size.height == empty, "the next revision replaces the rows");
 }
 
+// Measurements wait for the host's refresh or for input; what the host must
+// say at once does not.
+void RefreshContract() {
+  using namespace kumihimo;
+  toon_kumihimo::Panel panel(4, {}, toon_kumihimo::Sections::open);
+  toon_kumihimo::PanelState state;
+  const Size size{1024, 4000};
+  const auto same = [&] { return panel.paint().commands; };
+  panel.Update(state, size);
+  const auto shown = same();
+  state.refresh = false;
+  state.frame = 1234;
+  state.meshes = 56;
+  panel.Update(state, size);
+  Require(same() == shown, "measurements must wait for a refresh");
+  (void)panel.Dispatch({std::chrono::microseconds(1), PointerMove{{1}, {900, 300}}});
+  panel.Update(state, size);
+  Require(same() == shown, "a pointer passing over must not refresh measurements");
+  (void)panel.Dispatch({std::chrono::microseconds(2), FocusNext{}});
+  const auto focused = same();
+  panel.Update(state, size);
+  Require(same() != focused, "input must refresh measurements");
+  const auto refreshed = same();
+  state.open_error = "could not open";
+  panel.Update(state, size);
+  Require(same() != refreshed, "an error must not wait for a refresh");
+}
+
 // The live avatar's sections: absent without a session; with one, its
 // transport asks the host, and the stage's transport gives way to it.
 void AvatarContract() {
@@ -773,6 +801,7 @@ int main() {
     CompositeContract();
     VisibilityContract();
     AvatarContract();
+    RefreshContract();
     std::cout << "Kumihimo workspace layout, input and composite contracts passed\n";
     return 0;
   } catch (const std::exception& error) {

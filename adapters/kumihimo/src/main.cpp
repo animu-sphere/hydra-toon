@@ -838,6 +838,7 @@ private:
     draws_ = Toon::ExtractDrawList(snapshot_);
     panel_state_.scene = std::filesystem::path(path).filename().string();
     synced_time_ = playback_.time();
+    measurements_shown_ = 0;
     RestartClock();
     return {};
   }
@@ -1591,6 +1592,10 @@ private:
     panel_state_.end = playback_.end();
     panel_state_.codes_per_second = playback_.codes_per_second();
     const std::int64_t ui = Toon::SteadyNanoseconds();
+    // Numbers that change every frame cannot be read; a scripted run compares
+    // them, so it shows every one.
+    panel_state_.refresh = !arguments_.smoke.empty() || ui - measurements_shown_ >= kMeasurementRefresh;
+    if (panel_state_.refresh) measurements_shown_ = ui;
     panel_.Update(panel_state_, logical);
     result.ui_ms = static_cast<double>(Toon::SteadyNanoseconds() - ui) / 1e6;
     // The scene pane's request sizes the product: one texel per physical
@@ -2624,12 +2629,16 @@ private:
   // The live avatar of scene_; null without one.
   std::unique_ptr<Avatar> avatar_;
   std::uint64_t avatar_epoch_ = 0;
+  // When the Inspector last showed its measurements; zero shows them next.
+  std::int64_t measurements_shown_ = 0;
   // The scene's evaluated values, which the Morphs and Materials sections
   // read and the draw list is extracted from.
   Toon::FrameSnapshot snapshot_;
   std::vector<Toon::viewport::SkeletonDebug> skeletons_;
   // The Timing section's series: the last 1024 frames of each host stage.
   static constexpr std::int64_t kTimingRefresh = 250'000'000;  // ns
+  // How often the Inspector shows new measurements.
+  static constexpr std::int64_t kMeasurementRefresh = 100'000'000;  // ns
   using Names = std::array<std::pair<const char*, const char*>, 10>;
   // Names as short as the native table's: hydra is the edits and the
   // Hydra sync, wait the fence and acquire, glyphs the atlas preparation,

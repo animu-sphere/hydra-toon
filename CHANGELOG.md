@@ -10,6 +10,10 @@ version has a record in [docs/releases/](docs/releases/README.md).
 
 ### Changed
 
+- The Kumihimo hosts refresh the Inspector's measurements and lists ten times a
+  second, and at once on input, instead of every frame. Renderer report 137
+  records the cost before and after.
+
 - `toon-kumihimo-vrm`, a Kumihimo host of live VRM avatars with springs, on
   the published `avatarVrmSession` package (GPU handoff policy §14, stage 1;
   `kumihimo-vrm` intent, opt-in, never installed). Renderer report 135 records
