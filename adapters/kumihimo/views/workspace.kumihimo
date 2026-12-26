@@ -117,6 +117,14 @@ view Workspace {
     binding ambient_strength: float
     binding material_view: string
     binding material_view_open: bool
+    input avatar_live: bool
+    binding avatar_open: bool
+    binding avatar_runtime_open: bool
+    input avatar_play_label: string
+    input avatar_error: string
+    input avatar_rows: list<record>
+    input avatar_runtime_rows: list<record>
+    input avatar_notes: list<record>
     binding animation_open: bool
     binding time: float
     binding speed: float
@@ -241,6 +249,9 @@ view Workspace {
     command toon.seek_start
     command toon.step_back
     command toon.step_forward
+    command toon.avatar_play
+    command toon.avatar_reset
+    command toon.avatar_stop
     command toon.morph_release
     command toon.morph_release_all
     command toon.material_release
@@ -303,6 +314,65 @@ view Workspace {
                         }
                         if capture != "" {
                             Text { id: "capture"  style: Note  text: capture }
+                        }
+                        // A live avatar's session owns the motion, so its transport
+                        // stands in for the stage's.
+                        if avatar_live {
+                            Accordion {
+                                id: "avatar-sections"
+                                style: Sections
+                                Section {
+                                    key: "avatar"
+                                    label: "Live avatar"
+                                    expanded: bind(avatar_open)
+                                    Column {
+                                        style: Section
+                                        Row {
+                                            gap: 4
+                                            flex_wrap: wrap
+                                            Button { id: "avatar-play"  style: Button  label: avatar_play_label  on activate: toon.avatar_play }
+                                            Button { id: "avatar-reset"  style: Button  label: "Reset"  on activate: toon.avatar_reset }
+                                            Button { id: "avatar-stop"  style: Button  label: "Stop"  on activate: toon.avatar_stop }
+                                        }
+                                        if avatar_error != "" {
+                                            Text { id: "avatar-error"  style: Error  text: avatar_error }
+                                        }
+                                        Grid {
+                                            id: "avatar-status"
+                                            grid_columns: auto 1fr
+                                            grid_auto_rows: auto
+                                            column_gap: 12
+                                            row_gap: 4
+                                            for row in avatar_rows {
+                                                Text { key: row.key + "-name"  style: Attribute  text: row.name }
+                                                Text { key: row.key + "-value"  style: Value  text: row.value }
+                                            }
+                                        }
+                                    }
+                                }
+                                Section {
+                                    key: "avatar-runtime"
+                                    label: "Avatar runtime"
+                                    expanded: bind(avatar_runtime_open)
+                                    Column {
+                                        style: Section
+                                        Grid {
+                                            id: "avatar-runtime-status"
+                                            grid_columns: auto 1fr
+                                            grid_auto_rows: auto
+                                            column_gap: 12
+                                            row_gap: 4
+                                            for row in avatar_runtime_rows {
+                                                Text { key: row.key + "-name"  style: Attribute  text: row.name }
+                                                Text { key: row.key + "-value"  style: Value  text: row.value }
+                                            }
+                                        }
+                                        for note in avatar_notes {
+                                            Text { key: note.key  style: Note  text: note.value }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         Accordion {
                             id: "sections"
@@ -437,7 +507,9 @@ view Workspace {
                                 expanded: bind(animation_open)
                                 Column {
                                     style: Section
-                                    if animated {
+                                    if avatar_live {
+                                        Text { id: "animation-live"  style: Note  text: "The live avatar's session owns the motion" }
+                                    } else if animated {
                                         // The placeholder face has no angle brackets,
                                         // so the steps read -1 and +1.
                                         Row {

@@ -8,6 +8,11 @@
 // same frames from ColorProducts uploaded to a host image. --smoke checks the
 // presented frames against the CPU composite of their capture under the
 // validation layer; --measure writes both paths' timings as JSON.
+// Built with a session of usd-avatar-runtime (toon-kumihimo-vrm, §14), it
+// also plays a live avatar: the session evaluates from the host's elapsed
+// time, and its results replace the scene's values before each extraction
+// and again at the late read.
+#include "avatar_runtime.hpp"
 #include "camera.hpp"
 #include "checkerboard.hpp"
 #include "compare.hpp"
@@ -88,6 +93,9 @@ struct Arguments {
   std::string views;
   // Which Inspector sections start open.
   toon_kumihimo::Sections sections = toon_kumihimo::Sections::standard;
+  // The live avatar's motion and options; without a motion the stage is
+  // shown as it is.
+  Toon::viewport::AvatarRuntimeOptions avatar;
 };
 
 Arguments Parse(int argc, char** argv) {
@@ -99,6 +107,13 @@ Arguments Parse(int argc, char** argv) {
       return argv[++at];
     };
     const auto number = [&] { return static_cast<std::uint32_t>(std::stoul(value())); };
+#if TOON_KUMIHIMO_HAS_AVATAR_RUNTIME
+    const auto on_off = [&] {
+      const std::string chosen = value();
+      Require(chosen == "on" || chosen == "off", argument + " is on or off");
+      return chosen == "on";
+    };
+#endif
     if (argument == "--shaders") arguments.shaders = value();
     else if (argument == "--kumihimo-shaders") arguments.kumihimo_shaders = value();
     else if (argument == "--stage") arguments.stage = value();
@@ -119,14 +134,28 @@ Arguments Parse(int argc, char** argv) {
                          : sections == "open"   ? toon_kumihimo::Sections::open
                                                 : toon_kumihimo::Sections::standard;
     }
+#if TOON_KUMIHIMO_HAS_AVATAR_RUNTIME
+    else if (argument == "--avatar-motion") arguments.avatar.motion = value();
+    else if (argument == "--play") arguments.avatar.play = true;
+    else if (argument == "--vrm-face") arguments.avatar.face = true;
+    else if (argument == "--secondary-motion") arguments.avatar.secondary_motion = on_off();
+    else if (argument == "--loop") arguments.avatar.loop = on_off();
+#endif
     else Require(false, "unknown argument " + argument);
   }
   Require(!arguments.shaders.empty() && !arguments.kumihimo_shaders.empty() &&
               !arguments.stage.empty(),
-      "usage: toon-kumihimo-host --shaders DIR --kumihimo-shaders DIR --stage FILE "
+      "usage: " TOON_KUMIHIMO_HOST_NAME " --shaders DIR --kumihimo-shaders DIR --stage FILE "
       "[--samples N] [--width W] [--height H] [--readback] "
       "[--views DIR] [--sections default|closed|open] [--smoke DIR | "
-      "--measure FILE [--frames N] [--warmup N]]");
+      "--measure FILE [--frames N] [--warmup N]]"
+#if TOON_KUMIHIMO_HAS_AVATAR_RUNTIME
+      " [--avatar-motion FILE [--play] [--loop on|off] [--secondary-motion on|off] [--vrm-face]]"
+#endif
+  );
+  Require(!arguments.avatar.motion.empty() || (!arguments.avatar.play && !arguments.avatar.face &&
+              arguments.avatar.secondary_motion && arguments.avatar.loop),
+      "the live avatar's options need --avatar-motion");
   Require(arguments.smoke.empty() || arguments.measure.empty(),
       "--smoke and --measure are separate runs");
   Require(arguments.width > 0 && arguments.height > 0 && arguments.frames > 0,
@@ -320,6 +349,8 @@ public:
     if (timeline_) vkDestroySemaphore(device_, timeline_, nullptr);
     if (fence_) vkDestroyFence(device_, fence_, nullptr);
     if (pool_) vkDestroyCommandPool(device_, pool_, nullptr);
+    // The session goes before the scene it is bound to.
+    avatar_.reset();
     scene_.reset();
     if (surface_) vkDestroySurfaceKHR(host_->instance(), surface_, nullptr);
     host_.reset();
@@ -329,8 +360,14 @@ public:
   App& operator=(const App&) = delete;
 
   int Run() {
-    if (!arguments_.smoke.empty()) return Smoke();
-    if (!arguments_.measure.empty()) return Measure();
+    const int result = !arguments_.smoke.empty() ? avatar_ ? LiveSmoke() : Smoke()
+                     : !arguments_.measure.empty() ? Measure()
+                                                   : Interactive();
+    if (avatar_) std::cout << avatar_->Report();
+    return result;
+  }
+
+  int Interactive() {
     ShowWindow(window_, SW_SHOW);
     while (!closed_) {
       if (!Pump()) break;
@@ -338,8 +375,11 @@ public:
       // than inside the input that asked for it.
       if (std::exchange(choose_stage_, false)) {
         if (auto path = ChooseStage()) open_path_ = std::move(path);
+        RestartClock();
       }
-      if (!minimized_) Frame();
+      // Time spent in the dialog or minimized is not played.
+      if (minimized_) RestartClock();
+      else Frame();
     }
     return 0;
   }
@@ -356,6 +396,10 @@ public:
     case WM_SIZE:
       minimized_ = wparam == SIZE_MINIMIZED || LOWORD(lparam) == 0 || HIWORD(lparam) == 0;
       resized_ = true;
+      return 0;
+    case WM_EXITSIZEMOVE:
+      // Dragging the frame stops the loop; that time is not played either.
+      RestartClock();
       return 0;
     case WM_DPICHANGED: {
       const auto* suggested = reinterpret_cast<const RECT*>(lparam);
@@ -641,8 +685,17 @@ private:
       case toon_kumihimo::PanelAction::OpenFile:
         choose_stage_ = true;
         break;
+      case toon_kumihimo::PanelAction::ToggleAvatar:
+        ControlAvatar(avatar_ && avatar_->status().playing ? Avatar::Action::Pause : Avatar::Action::Play);
+        break;
+      case toon_kumihimo::PanelAction::ResetAvatar:
+        ControlAvatar(Avatar::Action::Reset);
+        break;
+      case toon_kumihimo::PanelAction::StopAvatar:
+        ControlAvatar(Avatar::Action::Stop);
+        break;
       }
-      playback_clock_ = Toon::SteadyNanoseconds();
+      RestartClock();
     }
   }
 
@@ -671,7 +724,7 @@ private:
     type.lpfnWndProc = WindowProc;
     type.hInstance = instance;
     type.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW
-    type.lpszClassName = L"toon-kumihimo-host";
+    type.lpszClassName = L"" TOON_KUMIHIMO_HOST_NAME;
     RegisterClassW(&type);
     RECT rect{0, 0, static_cast<LONG>(arguments_.width), static_cast<LONG>(arguments_.height)};
     const DWORD style = WS_OVERLAPPEDWINDOW;
@@ -753,29 +806,71 @@ private:
   std::string LoadScene(const std::string& path) {
     std::unique_ptr<Toon::viewport::HydraScene> scene;
     Toon::FrameSnapshot snapshot;
+    std::unique_ptr<Avatar> avatar;
     try {
       scene = Toon::viewport::HydraScene::Open(path);
       scene->Update(snapshot);
+      avatar = StartAvatar(*scene, snapshot);
     } catch (const std::exception& failure) {
       return failure.what();
     }
     auto camera = std::make_unique<Toon::viewport::OrbitCamera>(scene->up_axis());
     camera->Frame(Toon::viewport::SceneBounds(snapshot));
-    const bool animated = scene->end_time() > scene->start_time();
+    // A live avatar's session keeps its own time; the stage's stays put.
+    const bool animated = !avatar && scene->end_time() > scene->start_time();
     if (animated) {
       playback_.Reset(scene->start_time(), scene->end_time(), scene->time_codes_per_second(),
           scene->start_time());
     } else {
       playback_.Reset(0, 0, 0, 0);
     }
+    // The old session goes before the scene it was bound to.
+    avatar_ = std::move(avatar);
     scene_ = std::move(scene);
     snapshot_ = std::move(snapshot);
     camera_ = std::move(camera);
     draws_ = Toon::ExtractDrawList(snapshot_);
     panel_state_.scene = std::filesystem::path(path).filename().string();
     synced_time_ = playback_.time();
-    playback_clock_ = Toon::SteadyNanoseconds();
+    RestartClock();
     return {};
+  }
+
+  using Avatar = Toon::viewport::AvatarRuntime;
+
+  // The session of `scene`'s avatar, its first result applied to `snapshot`;
+  // null without a motion. Throws when the runtime refuses the avatar.
+  std::unique_ptr<Avatar> StartAvatar(
+      const Toon::viewport::HydraScene& scene, Toon::FrameSnapshot& snapshot) {
+    std::unique_ptr<Avatar> avatar;
+#if TOON_KUMIHIMO_HAS_AVATAR_RUNTIME
+    if (arguments_.avatar.motion.empty()) return avatar;
+    // A new epoch tells the adapter apart scenes whose ids coincide.
+    avatar = Avatar::Start(scene, snapshot, ++avatar_epoch_, arguments_.avatar);
+    std::string error;
+    Require(avatar->Apply(snapshot, false, error), "avatar runtime: " + error);
+#else
+    (void)scene;
+    (void)snapshot;
+#endif
+    return avatar;
+  }
+
+  void ControlAvatar(Avatar::Action action) {
+    if (avatar_) avatar_->Control(action);
+  }
+
+  // The transport and the session continue from now.
+  void RestartClock() { playback_clock_ = Toon::SteadyNanoseconds(); }
+
+  // The newest evaluated values, read again right before the renderer writes
+  // its fast buffers. Evaluates nothing.
+  bool ReadLatest(Toon::FrameSnapshot& latest, std::string& error) {
+    scene_->ReadFast(latest);
+    if (!avatar_->Apply(latest, true, error)) return false;
+    latest.view = draws_.view;
+    latest.meters_per_unit = draws_.meters_per_unit;
+    return true;
   }
 
   // A stage the Open File dialog, Ctrl+O or a script asked for, opened after
@@ -787,9 +882,10 @@ private:
     panel_state_.open_error = LoadScene(path);
     if (panel_state_.open_error.empty()) {
       RecreateSceneRenderer(samples_);
+      RestartClock();
       std::cout << "Opened file: " << path << '\n';
     } else {
-      std::cerr << "toon-kumihimo-host: open failed: " << panel_state_.open_error << '\n';
+      std::cerr << TOON_KUMIHIMO_HOST_NAME ": open failed: " << panel_state_.open_error << '\n';
     }
   }
 
@@ -823,6 +919,12 @@ private:
   void ApplyEdits() {
     const auto edits = panel_.TakeEdits();
     if (edits.empty()) return;
+    // The session binds over the unoverridden scene and owns the values it
+    // writes, as in the native hosts.
+    if (avatar_) {
+      panel_state_.open_error = "Overrides are off while the avatar runtime drives the scene.";
+      return;
+    }
     for (const auto& edit : edits.morphs) {
       if (!edit.weights)
         scene_->ClearMorphWeightsOverride(edit.mesh);
@@ -844,8 +946,18 @@ private:
   // per-frame settings Frame sets again.
   void Animate() {
     const std::int64_t now = Toon::SteadyNanoseconds();
-    playback_.Advance(static_cast<double>(now - playback_clock_) / 1e9);
+    const double elapsed = static_cast<double>(now - playback_clock_) / 1e9;
     playback_clock_ = now;
+    if (avatar_) {
+      // One request a frame; the session owns its fixed ticks and catch-up.
+      avatar_->Tick(elapsed);
+      scene_->Update(snapshot_);
+      std::string error;
+      Require(avatar_->Apply(snapshot_, false, error), "avatar runtime: " + error);
+      draws_ = Toon::ExtractDrawList(snapshot_);
+      return;
+    }
+    playback_.Advance(elapsed);
     if (!playback_.available() || playback_.time() == synced_time_) return;
     synced_time_ = playback_.time();
     scene_->SetTime(synced_time_);
@@ -862,6 +974,11 @@ private:
         Toon::SceneShadersIn(arguments_.shaders), status, error, {samples_});
     Require(renderer_ != nullptr, error);
     Require(renderer_->SetBackground({Toon::BackgroundMode::Transparent, {}}, error), error);
+    if (avatar_) {
+      renderer_->SetLateFrameSource({[](void* context, Toon::FrameSnapshot& latest, std::string& why) {
+        return static_cast<App*>(context)->ReadLatest(latest, why);
+      }, this});
+    }
   }
 
   // After WaitFrame: the old renderer's slots leave Kumihimo before their
@@ -1360,6 +1477,7 @@ private:
     bool drawn = false;
     double frame_ms = 0;
     double render_ms = 0;
+    double scene_ms = 0;         // Edits, the session's ticks and extraction.
     double ui_ms = 0;            // The Inspector's update.
     Toon::ColorProduct product;  // The frame's product, when captured.
     Toon::CompositeBackground background;  // What lies behind it.
@@ -1441,6 +1559,8 @@ private:
     ApplyEdits();
     Animate();
     const std::int64_t scene_end = Toon::SteadyNanoseconds();
+    result.scene_ms = Milliseconds(scene_start, scene_end);
+    panel_state_.avatar = avatar_ ? &avatar_->status() : nullptr;
     panel_state_.hydra_syncs = scene_->sync_count();
     panel_state_.scene_values = &snapshot_;
     // Skeletons at the shown time, read only while the Skeleton section is
@@ -1482,7 +1602,11 @@ private:
 
     const std::int64_t wait_end = Toon::SteadyNanoseconds();
     OpenRequested();
+    // OpenRequested may have replaced the session the last update showed.
+    panel_state_.avatar = avatar_ ? &avatar_->status() : nullptr;
     draws_.view = camera_->View(static_cast<float>(width) / static_cast<float>(height));
+    // Hydra does not carry the stage's unit, which world outline widths need.
+    draws_.meters_per_unit = scene_->meters_per_unit();
     // The Inspector's controls, applied as the native viewport applies its
     // overlay's: per-frame values of the draw list.
     const auto settings = panel_.settings();
@@ -1748,71 +1872,125 @@ private:
 
   // --- Scripted runs --------------------------------------------------------
 
-  int Smoke() {
-    std::filesystem::create_directories(arguments_.smoke);
-    std::ostringstream checks;
+  // What a scripted run compared, and whether it all passed.
+  struct Checks {
+    std::ostringstream json;
     bool passed = true;
     int number = 0;
-    // With `drawn_over`, the host paints over the scene (the skeleton
-    // overlay), so the frame must differ from the product instead.
-    const auto compare = [&](const char* name, bool drawn_over = false) {
-      // Frames in flight settle before the captured frame.
-      for (int i = 0; i < 4; ++i) (void)Drawn(false);
-      FrameResult frame = Drawn(true);
-      const kumihimo::Rect bounds = panel_.hidden() ? kumihimo::Rect{} : panel_.bounds("toolbar");
-      // The toolbar's pixels, one wider on each side for its edge coverage.
-      const auto pixel = [&](float logical, std::uint32_t limit, float offset) {
-        const double value = std::floor(static_cast<double>(logical) * scale_ + offset);
-        return static_cast<std::uint32_t>(std::clamp(value, 0.0, static_cast<double>(limit)));
-      };
-      toon_kumihimo::PixelRect excluded;
-      if (!panel_.hidden()) {
-        excluded.x0 = pixel(bounds.origin.x, extent_.width, -1);
-        excluded.y0 = pixel(bounds.origin.y, extent_.height, -1);
-        excluded.x1 = pixel(bounds.origin.x + bounds.size.width, extent_.width, 2);
-        excluded.y1 = pixel(bounds.origin.y + bounds.size.height, extent_.height, 2);
-      }
-      const bool bgra = format_ == VK_FORMAT_B8G8R8A8_SRGB;
-      const auto comparison = toon_kumihimo::CompareComposite(frame.presented, extent_.width,
-          extent_.height, bgra, frame.product, frame.background, scene_pixels_, excluded);
-      const std::string file = (std::filesystem::path(arguments_.smoke) /
-          (std::to_string(++number) + "-" + name + ".ppm")).string();
-      toon_kumihimo::WritePpm(file, frame.presented, extent_.width, extent_.height, bgra);
-      // One 8-bit step: the GPU blends in float and rounds its sRGB encode.
-      const bool ok = comparison.pixels > 0 &&
-          (drawn_over ? comparison.max_difference > 1 : comparison.max_difference <= 1);
-      passed = passed && ok;
-      std::cout << name << ' ' << extent_.width << 'x' << extent_.height
-                << (handoff_ ? " handoff" : " readback") << ": " << comparison.pixels
-                << " pixels, " << comparison.exact << " exact, max difference "
-                << comparison.max_difference << " at (" << comparison.x << ','
-                << comparison.y << ") channel " << comparison.channel
-                << (drawn_over ? " (drawn over)" : "") << (ok ? "" : "  FAIL") << '\n';
-      checks << (number == 1 ? "" : ",\n") << "    {\"name\": \"" << name
-             << "\", \"path\": \"" << (handoff_ ? "handoff" : "readback")
-             << "\", \"width\": " << extent_.width << ", \"height\": " << extent_.height
-             << ", \"generation\": " << generation_ << ", \"pixels\": " << comparison.pixels
-             << ", \"drawn_over\": " << (drawn_over ? "true" : "false")
-             << ", \"exact\": " << comparison.exact
-             << ", \"max_difference\": " << comparison.max_difference
-             << ", \"scene\": [" << scene_pixels_.x0 << ", " << scene_pixels_.y0
-             << ", " << scene_pixels_.x1 << ", " << scene_pixels_.y1 << "]"
-             << ", \"excluded\": [" << excluded.x0 << ", " << excluded.y0 << ", "
-             << excluded.x1 << ", " << excluded.y1 << "], \"image\": \""
-             << Escape(file) << "\"}";
+  };
+
+  // With `drawn_over`, the host paints over the scene (the skeleton
+  // overlay), so the frame must differ from the product instead.
+  void Compare(Checks& run, const char* name, bool drawn_over = false) {
+    // Frames in flight settle before the captured frame.
+    for (int i = 0; i < 4; ++i) (void)Drawn(false);
+    FrameResult frame = Drawn(true);
+    const kumihimo::Rect bounds = panel_.hidden() ? kumihimo::Rect{} : panel_.bounds("toolbar");
+    // The toolbar's pixels, one wider on each side for its edge coverage.
+    const auto pixel = [&](float logical, std::uint32_t limit, float offset) {
+      const double value = std::floor(static_cast<double>(logical) * scale_ + offset);
+      return static_cast<std::uint32_t>(std::clamp(value, 0.0, static_cast<double>(limit)));
     };
-    const auto center = [&](const char* id) {
+    toon_kumihimo::PixelRect excluded;
+    if (!panel_.hidden()) {
+      excluded.x0 = pixel(bounds.origin.x, extent_.width, -1);
+      excluded.y0 = pixel(bounds.origin.y, extent_.height, -1);
+      excluded.x1 = pixel(bounds.origin.x + bounds.size.width, extent_.width, 2);
+      excluded.y1 = pixel(bounds.origin.y + bounds.size.height, extent_.height, 2);
+    }
+    const bool bgra = format_ == VK_FORMAT_B8G8R8A8_SRGB;
+    const auto comparison = toon_kumihimo::CompareComposite(frame.presented, extent_.width,
+        extent_.height, bgra, frame.product, frame.background, scene_pixels_, excluded);
+    const std::string file = (std::filesystem::path(arguments_.smoke) /
+        (std::to_string(++run.number) + "-" + name + ".ppm")).string();
+    toon_kumihimo::WritePpm(file, frame.presented, extent_.width, extent_.height, bgra);
+    // One 8-bit step: the GPU blends in float and rounds its sRGB encode.
+    const bool ok = comparison.pixels > 0 &&
+        (drawn_over ? comparison.max_difference > 1 : comparison.max_difference <= 1);
+    run.passed = run.passed && ok;
+    std::cout << name << ' ' << extent_.width << 'x' << extent_.height
+              << (handoff_ ? " handoff" : " readback") << ": " << comparison.pixels
+              << " pixels, " << comparison.exact << " exact, max difference "
+              << comparison.max_difference << " at (" << comparison.x << ','
+              << comparison.y << ") channel " << comparison.channel
+              << (drawn_over ? " (drawn over)" : "") << (ok ? "" : "  FAIL") << '\n';
+    run.json << (run.number == 1 ? "" : ",\n") << "    {\"name\": \"" << name
+           << "\", \"path\": \"" << (handoff_ ? "handoff" : "readback")
+           << "\", \"width\": " << extent_.width << ", \"height\": " << extent_.height
+           << ", \"generation\": " << generation_ << ", \"pixels\": " << comparison.pixels
+           << ", \"drawn_over\": " << (drawn_over ? "true" : "false")
+           << ", \"exact\": " << comparison.exact
+           << ", \"max_difference\": " << comparison.max_difference
+           << ", \"scene\": [" << scene_pixels_.x0 << ", " << scene_pixels_.y0
+           << ", " << scene_pixels_.x1 << ", " << scene_pixels_.y1 << "]"
+           << ", \"excluded\": [" << excluded.x0 << ", " << excluded.y0 << ", "
+           << excluded.x1 << ", " << excluded.y1 << "], \"image\": \""
+           << Escape(file) << "\"}";
+  }
+
+  // The middle of a control, in window pixels.
+  POINT CenterOf(const char* id) const {
+    const auto box = panel_.bounds(id);
+    return POINT{static_cast<LONG>((box.origin.x + box.size.width / 2) * scale_),
+        static_cast<LONG>((box.origin.y + box.size.height / 2) * scale_)};
+  }
+
+  // A native press and release on a control, a rendered frame after each.
+  void Click(const char* id) {
+    const POINT point = CenterOf(id);
+    SendMessageW(window_, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(point.x, point.y));
+    (void)Drawn(false);
+    SendMessageW(window_, WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y));
+    (void)Drawn(false);
+  }
+
+  // Wheels a control of the Inspector into view.
+  void Reveal(const char* id, int notches) {
+    POINT wheel{20, 100};
+    ClientToScreen(window_, &wheel);
+    const auto inspector = panel_.bounds("inspector");
+    for (int step = 0; step < 64; ++step) {
       const auto box = panel_.bounds(id);
-      return POINT{static_cast<LONG>((box.origin.x + box.size.width / 2) * scale_),
-          static_cast<LONG>((box.origin.y + box.size.height / 2) * scale_)};
-    };
-    const auto click = [&](const char* id) {
-      const POINT point = center(id);
-      SendMessageW(window_, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(point.x, point.y));
-      (void)Drawn(false);
-      SendMessageW(window_, WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y));
-      (void)Drawn(false);
-    };
+      if (box.origin.y >= inspector.origin.y &&
+          box.origin.y + box.size.height <= inspector.origin.y + inspector.size.height)
+        return;
+      SendMessageW(window_, WM_MOUSEWHEEL, MAKEWPARAM(0, notches * WHEEL_DELTA),
+          MAKELPARAM(wheel.x, wheel.y));
+    }
+    throw std::runtime_error(std::string("the inspector did not reveal ") + id);
+  }
+
+  // The run's JSON and validation messages, and its exit code.
+  int WriteChecks(Checks& run) {
+    const auto& handoff = renderer_->handoff_statistics();
+    const std::uint32_t validation = host_->messages().count;
+    run.passed = run.passed && validation == 0 && host_->validation();
+    std::ofstream out(std::filesystem::path(arguments_.smoke) / "smoke.json");
+    out << "{\n  \"tool\": \"" TOON_KUMIHIMO_HOST_NAME "\",\n  \"stage\": \"" << Escape(arguments_.stage)
+        << "\",\n  \"device\": \"" << Escape(renderer_->statistics().device_name)
+        << "\",\n  \"format\": " << format_ << ",\n  \"scale\": " << scale_
+        << ",\n  \"validation\": " << (host_->validation() ? "true" : "false")
+        << ",\n  \"validation_messages\": " << validation
+        << ",\n  \"frames_handed_off\": " << handoff.frames_handed_off
+        << ",\n  \"release_waits\": " << handoff.release_waits
+        << ",\n  \"slots_created\": " << handoff.slots_created
+        << ",\n  \"slots_destroyed\": " << handoff.slots_destroyed
+        << ",\n  \"captures\": " << handoff.captures
+        << ",\n  \"switch_clicks\": " << switch_clicks_
+        << ",\n  \"checks\": [\n" << run.json.str() << "\n  ],\n  \"passed\": "
+        << (run.passed ? "true" : "false") << "\n}\n";
+    std::cout << "validation messages: " << validation
+              << (host_->validation() ? "" : " (validation layer absent)") << '\n';
+    if (!host_->messages().first.empty()) std::cout << host_->messages().first << '\n';
+    return run.passed ? 0 : 1;
+  }
+
+  int Smoke() {
+    std::filesystem::create_directories(arguments_.smoke);
+    Checks run;
+    const auto compare = [&](const char* name, bool drawn_over = false) { Compare(run, name, drawn_over); };
+    const auto center = [&](const char* id) { return CenterOf(id); };
+    const auto click = [&](const char* id) { Click(id); };
     const auto click_switch = [&] {
       const auto clicks = switch_clicks_;
       click("switch");
@@ -1881,7 +2059,7 @@ private:
     ResizeClient(arguments_.width * 3 / 4, arguments_.height * 3 / 4);
     const std::uint64_t before = generation_;
     compare("handoff-resized");
-    passed = passed && generation_ != before;
+    run.passed = run.passed && generation_ != before;
     Require(panel_state_.swapchain_recreates > swapchains, "the resize did not count a new swapchain");
     click_switch();
     Require(!handoff_, "the switch did not select the readback path");
@@ -1891,18 +2069,7 @@ private:
     // The MSAA radio recreates the handoff renderer at the chosen count, and
     // the recreated renderer's frames still composite exactly.
     // Controls below the fold are wheeled into view before they are clicked.
-    const auto reveal = [&](const char* id, int notches) {
-      const auto inspector = panel_.bounds("inspector");
-      for (int step = 0; step < 64; ++step) {
-        const auto box = panel_.bounds(id);
-        if (box.origin.y >= inspector.origin.y &&
-            box.origin.y + box.size.height <= inspector.origin.y + inspector.size.height)
-          return;
-        SendMessageW(window_, WM_MOUSEWHEEL, MAKEWPARAM(0, notches * WHEEL_DELTA),
-            MAKELPARAM(wheel.x, wheel.y));
-      }
-      throw std::runtime_error(std::string("the inspector did not reveal ") + id);
-    };
+    const auto reveal = [&](const char* id, int notches) { Reveal(id, notches); };
     const std::uint32_t initial_samples = samples_;
     const char* other = initial_samples == 1 ? "msaa-option-x4" : "msaa-option-x1";
     reveal(other, -1);
@@ -2168,27 +2335,145 @@ private:
                 panel_.bounds("open-error").size.width > 0,
         "a stage that does not open must keep the scene and show why");
 
-    const auto& handoff = renderer_->handoff_statistics();
-    const std::uint32_t validation = host_->messages().count;
-    passed = passed && validation == 0 && host_->validation();
-    std::ofstream out(std::filesystem::path(arguments_.smoke) / "smoke.json");
-    out << "{\n  \"tool\": \"toon-kumihimo-host\",\n  \"stage\": \"" << Escape(arguments_.stage)
-        << "\",\n  \"device\": \"" << Escape(renderer_->statistics().device_name)
-        << "\",\n  \"format\": " << format_ << ",\n  \"scale\": " << scale_
-        << ",\n  \"validation\": " << (host_->validation() ? "true" : "false")
-        << ",\n  \"validation_messages\": " << validation
-        << ",\n  \"frames_handed_off\": " << handoff.frames_handed_off
-        << ",\n  \"release_waits\": " << handoff.release_waits
-        << ",\n  \"slots_created\": " << handoff.slots_created
-        << ",\n  \"slots_destroyed\": " << handoff.slots_destroyed
-        << ",\n  \"captures\": " << handoff.captures
-        << ",\n  \"switch_clicks\": " << switch_clicks_
-        << ",\n  \"checks\": [\n" << checks.str() << "\n  ],\n  \"passed\": "
-        << (passed ? "true" : "false") << "\n}\n";
-    std::cout << "validation messages: " << validation
-              << (host_->validation() ? "" : " (validation layer absent)") << '\n';
-    if (!host_->messages().first.empty()) std::cout << host_->messages().first << '\n';
-    return passed ? 0 : 1;
+    return WriteChecks(run);
+  }
+
+  // The live avatar's scripted run: the transport, both paths, the late read,
+  // an MSAA change, a refused override and stages opened while it plays.
+  int LiveSmoke() {
+    std::filesystem::create_directories(arguments_.smoke);
+    Checks run;
+    const auto status = [&]() -> const Toon::viewport::AvatarRuntimeStatus& { return avatar_->status(); };
+    const auto bones = [&] {
+      std::vector<Toon::Matrix4> joints;
+      for (const auto& mesh : snapshot_.meshes)
+        if (mesh.joints) joints.insert(joints.end(), mesh.joints->begin(), mesh.joints->end());
+      return joints;
+    };
+    // Presents until the session has published `results` more.
+    const auto play = [&](std::uint64_t results) {
+      const auto until = status().published + results;
+      const auto limit = Toon::SteadyNanoseconds() + 10'000'000'000;
+      while (status().published < until) {
+        Require(status().playing, "the session paused: " + status().error);
+        Require(Toon::SteadyNanoseconds() < limit, "the session did not advance");
+        (void)Drawn(false);
+      }
+    };
+    handoff_ = true;
+    (void)Drawn(false);
+    Require(!status().playing && scene_->sync_count() == 1 && !playback_.available(),
+        "the live avatar must start paused, on its session's time alone");
+    Compare(run, "live-paused");
+    const auto first = bones();
+    Require(!first.empty(), "the avatar has no skinned mesh");
+
+    Click("avatar-play");
+    Require(status().playing, "Play did not start the session");
+    play(30);
+    Require(bones() != first, "the session did not move the avatar");
+    Require(renderer_->statistics().latency.late_sample_applied &&
+                renderer_->statistics().late_samples_rejected == 0,
+        "the renderer did not take the late read");
+    Compare(run, "live-playing");
+    handoff_ = false;
+    play(10);
+    Require(renderer_->statistics().latency.late_sample_applied, "the readback path did not take the late read");
+    Compare(run, "live-readback");
+    handoff_ = true;
+
+    // Paused, frames repeat the held result.
+    Click("avatar-play");
+    Require(!status().playing, "Pause did not stop the session");
+    const auto tick = status().physics_steps;
+    const auto held = bones();
+    for (int i = 0; i < 8; ++i) (void)Drawn(false);
+    Require(status().physics_steps == tick && bones() == held, "the paused session advanced");
+
+    // A renderer created again for another MSAA count takes the late read.
+    const std::uint32_t samples = samples_;
+    SendMessageW(window_, WM_KEYDOWN, samples == 1 ? '4' : '1', 0);
+    (void)Drawn(false);
+    (void)Drawn(false);
+    Require(samples_ != samples && renderer_->statistics().latency.late_sample_applied,
+        "the recreated renderer did not take the late read");
+    Compare(run, "live-msaa-switched");
+    SendMessageW(window_, WM_KEYDOWN, static_cast<WPARAM>('0' + samples), 0);
+    (void)Drawn(false);
+
+    // Overrides are refused while the session owns the values.
+    const auto morphing = std::find_if(snapshot_.meshes.begin(), snapshot_.meshes.end(),
+        [](const Toon::MeshSnapshot& mesh) {
+          return mesh.morph_offsets && !mesh.morph_offsets->empty() && mesh.morph_weights &&
+                 !mesh.morph_weights->empty();
+        });
+    const bool morphs = morphing != snapshot_.meshes.end();
+    if (morphs) {
+      const std::string row = "morph-meshes-item-" + std::to_string(morphing->id);
+      const float weight = morphing->morph_weights->front();
+      Reveal("sections-header-morphs", -1);
+      Click("sections-header-morphs");
+      Reveal(row.c_str(), -1);
+      Click(row.c_str());
+      Reveal("morph-weight", -1);
+      Click("morph-weight");
+      SendMessageW(window_, WM_KEYDOWN, weight < 0.5F ? VK_RIGHT : VK_LEFT, 0);
+      (void)Drawn(false);
+      (void)Drawn(false);
+      Require(!panel_state_.open_error.empty() &&
+                  std::none_of(snapshot_.meshes.begin(), snapshot_.meshes.end(),
+                      [](const Toon::MeshSnapshot& mesh) { return mesh.morph_weights_overridden; }),
+          "an override was not refused while the avatar is live");
+      Reveal("sections-header-morphs", 1);
+      Click("sections-header-morphs");
+    }
+
+    Reveal("avatar-reset", 1);
+    const auto resets = status().resets;
+    Click("avatar-reset");
+    Require(!status().playing && status().resets == resets + 1 && bones() == first,
+        "Reset did not return to the first pose, paused");
+    Click("avatar-stop");
+    Require(status().stopped && bones() != first, "Stop did not show the stage's own pose");
+    Compare(run, "live-stopped");
+    Click("avatar-play");
+    Require(status().playing && !status().stopped, "Play did not start a new session");
+    play(10);
+    Reveal("avatar-sections-header-avatar-runtime", -1);
+    Click("avatar-sections-header-avatar-runtime");
+    Require(panel_.bounds("avatar-runtime-status").size.height > 0, "the runtime's section shows nothing");
+
+    // Stages that do not open, or that the runtime refuses, keep the scene
+    // and the session playing; one that opens gets a session of its own.
+    const auto plain = std::filesystem::path(arguments_.smoke) / "no-avatar.usda";
+    std::ofstream(plain) << "#usda 1.0\n(\n    defaultPrim = \"World\"\n)\ndef Xform \"World\"\n{\n}\n";
+    const auto* kept = avatar_.get();
+    for (const auto& path : {std::filesystem::path(arguments_.smoke) / "missing.usda", plain}) {
+      panel_state_.open_error.clear();
+      open_path_ = path.string();
+      (void)Drawn(false);
+      Require(avatar_.get() == kept && !panel_state_.open_error.empty(),
+          "a refused stage must keep the live avatar and say why");
+      play(5);
+    }
+    const std::uint64_t syncs = scene_->sync_count();
+    open_path_ = arguments_.stage;
+    (void)Drawn(false);
+    Require(avatar_.get() != kept && panel_state_.open_error.empty() && !status().playing,
+        "Open File did not start a session for the new stage");
+    // The message of the refused stage leaves the Inspector's layout first.
+    (void)Drawn(false);
+    Reveal("avatar-play", 1);
+    Click("avatar-play");
+    play(10);
+    Compare(run, "live-reopened");
+    Require(syncs == 1 && scene_->sync_count() == 1, "the live avatar synced Hydra again");
+    Require(status().refused == 0 && status().mismatches.empty() && status().error.empty(),
+        "the runtime refused a result: " + status().error);
+    std::cout << "live: " << status().joints << " joints, " << status().skins << " skins, "
+              << status().physics_steps << " ticks, " << status().late + status().held << " late reads, override "
+              << (morphs ? "refused" : "not tried: no morphs") << '\n';
+    return WriteChecks(run);
   }
 
   int Measure() {
@@ -2202,6 +2487,7 @@ private:
       Series gpu;
       Series previews;
       Series ui;
+      Series scene;
       std::uint64_t previous = 0;
       std::uint64_t bytes = 0;
       for (std::uint32_t i = 0; i < arguments_.warmup + arguments_.frames; ++i) {
@@ -2215,6 +2501,7 @@ private:
         if (i < arguments_.warmup) continue;
         frame.values.push_back(result.frame_ms);
         ui.values.push_back(result.ui_ms);
+        scene.values.push_back(result.scene_ms);
         render.values.push_back(result.render_ms);
         if (timed) {
           gpu.values.push_back(statistics.gpu_frame_ms);
@@ -2239,6 +2526,8 @@ private:
       runs << ",\n      ";
       ui.Write(runs, "ui_update_ms");
       runs << ",\n      ";
+      scene.Write(runs, "scene_ms");
+      runs << ",\n      ";
       WriteProfile(runs, panel_.profile());
       panel_.Profile(false);
       runs << '}';
@@ -2250,7 +2539,7 @@ private:
                 << " ms, " << bytes << " bytes\n";
     }
     std::ofstream out(arguments_.measure);
-    out << std::setprecision(6) << "{\n  \"tool\": \"toon-kumihimo-host\",\n"
+    out << std::setprecision(6) << "{\n  \"tool\": \"" TOON_KUMIHIMO_HOST_NAME "\",\n"
         << "  \"stage\": \"" << Escape(arguments_.stage) << "\",\n"
         << "  \"device\": \"" << Escape(renderer_->statistics().device_name) << "\",\n"
         << "  \"driver_version\": \"" << Escape(renderer_->statistics().driver_version)
@@ -2309,6 +2598,9 @@ private:
   std::unique_ptr<toon_kumihimo::Checkerboard> checkerboard_;
 
   std::unique_ptr<Toon::viewport::HydraScene> scene_;
+  // The live avatar of scene_; null without one.
+  std::unique_ptr<Avatar> avatar_;
+  std::uint64_t avatar_epoch_ = 0;
   // The scene's evaluated values, which the Morphs and Materials sections
   // read and the draw list is extracted from.
   Toon::FrameSnapshot snapshot_;

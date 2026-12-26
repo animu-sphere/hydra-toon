@@ -457,7 +457,15 @@ struct Panel::Names {
         skeleton_error(r.state<std::string>("skeleton_error", "")),
         joint_rows(r.state<std::vector<ui::ViewRecord>>("joint_rows", {})),
         joint(r.state<std::string>("joint", "")),
-        materials_overridden(r.state<bool>("materials_overridden", false)) {
+        materials_overridden(r.state<bool>("materials_overridden", false)),
+        avatar_live(r.state<bool>("avatar_live", false)),
+        avatar_open(r.state<bool>("avatar_open", Open(sections, true))),
+        avatar_runtime_open(r.state<bool>("avatar_runtime_open", Open(sections, false))),
+        avatar_play_label(r.state<std::string>("avatar_play_label", "Play")),
+        avatar_error(r.state<std::string>("avatar_error", "")),
+        avatar_rows(r.state<std::vector<ui::ViewRecord>>("avatar_rows", {})),
+        avatar_runtime_rows(r.state<std::vector<ui::ViewRecord>>("avatar_runtime_rows", {})),
+        avatar_notes(r.state<std::vector<ui::ViewRecord>>("avatar_notes", {})) {
     for (const auto& name : MaterialStateNames()) {
       material_values.push_back(r.state<float>(name, 0.0F));
       material_drafts.push_back(r.state<kumihimo::TextEditState>(name + "_draft", Draft(r, 0.0F)));
@@ -534,6 +542,11 @@ struct Panel::Names {
   kumihimo::Signal<std::string> skeleton_status, skeleton_error;
   kumihimo::Signal<std::vector<ui::ViewRecord>> joint_rows;
   kumihimo::Signal<std::string> joint;
+  // The live avatar: whether there is one, its transport and status, and the
+  // runtime's identity, counts, mismatches and diagnostics.
+  kumihimo::Signal<bool> avatar_live, avatar_open, avatar_runtime_open;
+  kumihimo::Signal<std::string> avatar_play_label, avatar_error;
+  kumihimo::Signal<std::vector<ui::ViewRecord>> avatar_rows, avatar_runtime_rows, avatar_notes;
   std::vector<kumihimo::Signal<float>> material_values;
   std::vector<kumihimo::Signal<kumihimo::TextEditState>> material_drafts;
 };
@@ -564,6 +577,9 @@ Panel::Panel(std::uint32_t samples, std::filesystem::path views, Sections sectio
   command("toon.seek_start", "Go to start", request(PanelAction::SeekStart));
   command("toon.step_back", "Step back", request(PanelAction::StepBack));
   command("toon.step_forward", "Step forward", request(PanelAction::StepForward));
+  command("toon.avatar_play", "Play or pause the avatar", request(PanelAction::ToggleAvatar));
+  command("toon.avatar_reset", "Reset the avatar", request(PanelAction::ResetAvatar));
+  command("toon.avatar_stop", "Stop the avatar", request(PanelAction::StopAvatar));
   // Morphs and materials: release the shown override, or all of them.
   (void)Require(runtime_->command(ui::Command("toon.morph_release", "Release morph override")
                     .enabled(names_->morph_overridden)
@@ -738,6 +754,7 @@ void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
     MorphRecords(state.scene_values, change);
     MaterialRecords(state.scene_values, change);
     SkeletonRecords(state.skeletons, change);
+    AvatarRecords(state.avatar, change);
     change.set(n.handle, handle);
     change.set(n.min_inspector, std::min(176.0F, available * 0.55F));
     change.set(n.min_scene, std::min(96.0F, available * 0.45F));
@@ -981,6 +998,56 @@ void Panel::MaterialRecords(const Toon::FrameSnapshot* scene, ui::Change& change
         Format("%.3f", static_cast<double>(scene_values[i]))), "material draft rejected"));
   }
   material_shown_ = scene_values;
+}
+
+void Panel::AvatarRecords(const Toon::viewport::AvatarRuntimeStatus* avatar, ui::Change& change) {
+  const auto& n = *names_;
+  change.set(n.avatar_live, avatar != nullptr);
+  if (avatar == nullptr) return;
+  const auto& a = *avatar;
+  const auto number = [](auto value) { return std::to_string(value); };
+  change.set(n.avatar_play_label, std::string(a.playing ? "Pause" : "Play"));
+  change.set(n.avatar_error, a.error);
+  std::vector<ui::ViewRecord> rows{
+      Stat("state", "State", a.stopped ? "Stopped" : a.playing ? "Playing" : "Paused"),
+      Stat("tick", "Tick", number(a.physics_steps)),
+      Stat("time", "Time", Format("%.3f s", a.evaluation_seconds)),
+      Stat("clip", "Clip", Format("%.3f to %.3f s", a.clip_start, a.clip_end)),
+      Stat("springs", "Springs", a.secondary_motion ? "on" : "off"),
+      Stat("backlog", "Backlog", Format("%.3f s", a.pending_seconds))};
+  change.set(n.avatar_rows, std::move(rows));
+  std::vector<ui::ViewRecord> runtime{
+      Stat("avatar", "Avatar", a.avatar),
+      Stat("instance", "Instance", Format("%llu, generation %llu", static_cast<unsigned long long>(a.instance),
+                                        static_cast<unsigned long long>(a.generation))),
+      Stat("frame", "Frame", number(a.frame)),
+      Stat("layout", "Layout", Format("version %llu, epoch %llu", static_cast<unsigned long long>(a.layout_version),
+                                    static_cast<unsigned long long>(a.binding_epoch))),
+      Stat("published", "Published", number(a.published)),
+      Stat("refused", "Refused", number(a.refused)),
+      Stat("resets", "Resets", number(a.resets)),
+      Stat("extracted", "Extracted", number(a.extracted)),
+      Stat("late", "Late reads", number(a.late + a.held)),
+      Stat("joints", "Joints", number(a.joints)),
+      Stat("shapes", "Shapes", number(a.shapes)),
+      Stat("inputs", "Material inputs", number(a.material_inputs)),
+      Stat("skins", "Bound skins", number(a.skins)),
+      Stat("morphs", "Bound morphs", number(a.morphs)),
+      Stat("materials", "Bound materials", number(a.materials)),
+      Stat("mismatches", "Mismatches", number(a.mismatches.size()))};
+  if (!a.look_at.empty()) {
+    runtime.push_back(Stat("look-at", "LookAt", a.look_at));
+    runtime.push_back(Stat("expressions", "Expressions", number(a.expressions)));
+  }
+  change.set(n.avatar_runtime_rows, std::move(runtime));
+  // Keyed by position: two entries may read the same.
+  std::vector<ui::ViewRecord> notes;
+  const auto note = [&](std::string text) {
+    notes.push_back(Stat("note-" + std::to_string(notes.size()), "", std::move(text)));
+  };
+  for (const auto& [subject, reason] : a.mismatches) note(subject + ": " + reason);
+  for (const auto& [code, count] : a.diagnostics) note(code + " (" + std::to_string(count) + ")");
+  change.set(n.avatar_notes, std::move(notes));
 }
 
 void Panel::SkeletonRecords(const std::vector<Toon::viewport::SkeletonDebug>* skeletons,

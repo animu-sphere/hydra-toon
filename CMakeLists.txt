@@ -47,6 +47,9 @@ option(TOON_VRM_RUNTIME_VIEWPORT "Build the optional live VRM motion/spring view
 # The Kumihimo example host (GPU handoff policy §9): Win32, with the Hydra
 # adapter and the Vulkan backend; fetches a pinned Kumihimo. Never installed.
 option(TOON_ENABLE_KUMIHIMO "Build the Kumihimo example host" OFF)
+# The same host playing a live VRM avatar (GPU handoff policy §14), on the
+# session package scripts/pull_avatar_session.py pulled. Never installed.
+option(TOON_KUMIHIMO_VRM "Build the Kumihimo host of live VRM avatars" OFF)
 option(TOON_AVATAR_RUNTIME_PROVIDERS
   "Build the Hydra host check over real usd-avatar-runtime VRM providers" OFF)
 option(TOON_MMD_UV_PROVIDER_TEST
@@ -67,6 +70,13 @@ if(TOON_MMD_RUNTIME_VIEWPORT AND NOT (TOON_ENABLE_HYDRA2 AND TOON_ENABLE_VIEWPOR
 endif()
 if(TOON_VRM_RUNTIME_VIEWPORT AND NOT (TOON_ENABLE_HYDRA2 AND TOON_ENABLE_VIEWPORT AND TOON_ENABLE_AVATAR_STATE))
   message(FATAL_ERROR "TOON_VRM_RUNTIME_VIEWPORT requires Hydra, viewport and avatar state options")
+endif()
+if(TOON_KUMIHIMO_VRM)
+  if(NOT (TOON_ENABLE_HYDRA2 AND TOON_ENABLE_KUMIHIMO AND TOON_ENABLE_AVATAR_STATE))
+    message(FATAL_ERROR "TOON_KUMIHIMO_VRM requires Hydra, Kumihimo and avatar state options")
+  endif()
+  include(ToonAvatarSession)
+  toon_use_avatar_session(vrm)
 endif()
 if(TOON_MMD_UV_PROVIDER_TEST AND (NOT TOON_ENABLE_HYDRA2 OR NOT TOON_BUILD_TESTS))
   message(FATAL_ERROR "TOON_MMD_UV_PROVIDER_TEST requires TOON_ENABLE_HYDRA2 and TOON_BUILD_TESTS")

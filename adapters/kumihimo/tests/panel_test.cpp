@@ -673,6 +673,64 @@ void TimingContract() {
   Require(panel.bounds("cpu-timing").size.height == empty, "the next revision replaces the rows");
 }
 
+// The live avatar's sections: absent without a session; with one, its
+// transport asks the host, and the stage's transport gives way to it.
+void AvatarContract() {
+  using namespace kumihimo;
+  toon_kumihimo::Panel panel(4, {}, toon_kumihimo::Sections::open);
+  toon_kumihimo::PanelState state;
+  const Size size{1024, 4000};
+  std::int64_t time = 0;
+  const auto event = [&](auto data) {
+    return panel.Dispatch({std::chrono::microseconds(++time), std::move(data)});
+  };
+  const auto missing = [&](const char* id) {
+    try {
+      return panel.bounds(id).size.height <= 0;
+    } catch (const std::exception&) {
+      return true;
+    }
+  };
+  const auto press = [&](const char* id) {
+    for (int step = 0; step < 256 && panel.focused() != id; ++step)
+      (void)event(FocusNext{});
+    Require(panel.focused() == id, "focus navigation must reach every avatar control");
+    return event(Activate{});
+  };
+  using Action = toon_kumihimo::PanelAction;
+  const std::vector<Action> toggle{Action::ToggleAvatar}, reset{Action::ResetAvatar}, stop{Action::StopAvatar};
+  state.animated = true;
+  state.end = 24;
+  panel.Update(state, size);
+  Require(missing("avatar-play") && missing("avatar-runtime-status") && !missing("animation-play"),
+      "a stage without a live avatar must show its own transport alone");
+
+  Toon::viewport::AvatarRuntimeStatus avatar;
+  avatar.avatar = "/Avatar";
+  state.avatar = &avatar;
+  panel.Update(state, size);
+  Require(!missing("avatar-play") && !missing("avatar-status") && !missing("avatar-runtime-status") &&
+              !missing("animation-live") && missing("animation-play") && missing("avatar-error"),
+      "a live avatar must show its transport in place of the stage's");
+  Require(press("avatar-play") == toggle && press("avatar-reset") == reset && press("avatar-stop") == stop,
+      "the avatar's buttons must ask the host");
+  const float quiet = panel.bounds("avatar-runtime-status").size.height;
+  avatar.playing = true;
+  avatar.error = "refused";
+  avatar.look_at = "bone";
+  // Two owners may report the same words.
+  avatar.mismatches = {{"/Skin", "count"}, {"/Skin", "count"}};
+  avatar.diagnostics = {{"spring:LIMIT", 2}};
+  panel.Update(state, size);
+  Require(!missing("avatar-error") && panel.bounds("avatar-runtime-status").size.height > quiet,
+      "the avatar's error and its LookAt must be shown");
+
+  state.avatar = nullptr;
+  panel.Update(state, size);
+  Require(missing("avatar-play") && !missing("animation-play"),
+      "the stage's transport must come back without the avatar");
+}
+
 int main() {
   try {
     PanelContract();
@@ -683,6 +741,7 @@ int main() {
     TimingContract();
     CompositeContract();
     VisibilityContract();
+    AvatarContract();
     std::cout << "Kumihimo workspace layout, input and composite contracts passed\n";
     return 0;
   } catch (const std::exception& error) {
