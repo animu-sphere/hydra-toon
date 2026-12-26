@@ -10,6 +10,10 @@ version has a record in [docs/releases/](docs/releases/README.md).
 
 ### Changed
 
+- The GPU handoff policy defines live avatars in the Kumihimo host (§14): a
+  VRM and an MMD host beside `toon-kumihimo-host`, each on its published
+  `usd-avatar-runtime` session package. Not implemented yet.
+
 - The Vulkan GPU handoff can carry a small picture of each shared shadow
   view in the product's slot (GPU handoff policy §13):
   `HandoffRenderer::SetShadowPreviews`, off by default, and
