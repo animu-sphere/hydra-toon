@@ -45,8 +45,6 @@
 namespace {
 
 constexpr int kExitSkip = 77;
-// A right-button drag this far to the right dollies in by one wheel notch.
-constexpr double kPixelsPerDollyStep = 20.0;
 
 using Clock = std::chrono::steady_clock;
 
@@ -111,68 +109,20 @@ double Milliseconds(Clock::duration duration) {
   return std::chrono::duration<double, std::milli>(duration).count();
 }
 
-enum class Drag { None, Orbit, Pan, Dolly };
-
-// The pointer's part in the camera: which drag is under way and where the
-// cursor last was.
-struct PointerState {
-  Drag drag = Drag::None;
-  Toon::viewport::PointerButton button = Toon::viewport::PointerButton::None;
-  double x = 0.0;
-  double y = 0.0;
-};
-
-void HandlePointer(const Toon::viewport::Event& event, PointerState& pointer,
-    Toon::viewport::OrbitCamera& camera, std::uint32_t height) {
+void HandlePointer(const Toon::viewport::Event& event,
+    Toon::viewport::CameraDrag& drag, Toon::viewport::OrbitCamera& camera,
+    std::uint32_t height) {
   using Toon::viewport::EventType;
-  using Toon::viewport::PointerButton;
   switch (event.type) {
   case EventType::PointerDown:
-    if (pointer.drag == Drag::None) {
-      switch (event.button) {
-      case PointerButton::Left:
-        pointer.drag = event.shift ? Drag::Pan : Drag::Orbit;
-        break;
-      case PointerButton::Middle:
-        pointer.drag = Drag::Pan;
-        break;
-      case PointerButton::Right:
-        pointer.drag = Drag::Dolly;
-        break;
-      case PointerButton::None:
-        return;
-      }
-      pointer.button = event.button;
-      pointer.x = event.x;
-      pointer.y = event.y;
-    }
+    drag.Press(event.button, event.shift, event.x, event.y);
     break;
   case EventType::PointerUp:
-    if (event.button == pointer.button) {
-      pointer.drag = Drag::None;
-      pointer.button = PointerButton::None;
-    }
+    drag.Release(event.button);
     break;
-  case EventType::PointerMove: {
-    const auto dx = static_cast<float>(event.x - pointer.x);
-    const auto dy = static_cast<float>(event.y - pointer.y);
-    pointer.x = event.x;
-    pointer.y = event.y;
-    switch (pointer.drag) {
-    case Drag::Orbit:
-      camera.Orbit(dx, dy);
-      break;
-    case Drag::Pan:
-      camera.Pan(dx, dy, static_cast<float>(height));
-      break;
-    case Drag::Dolly:
-      camera.Dolly(static_cast<float>(dx / kPixelsPerDollyStep));
-      break;
-    case Drag::None:
-      break;
-    }
+  case EventType::PointerMove:
+    drag.Move(event.x, event.y, static_cast<float>(height), camera);
     break;
-  }
   case EventType::Scroll:
     camera.Dolly(static_cast<float>(event.y));
     break;
@@ -363,7 +313,7 @@ int RunViewport(int argc, char** argv) {
     }, &read_latest});
 
     bool running = true;
-    PointerState pointer;
+    Toon::viewport::CameraDrag drag;
     bool open_file_requested = false;
     std::string open_error;
 #if TOON_VIEWPORT_HAS_HYDRA
@@ -400,7 +350,7 @@ int RunViewport(int argc, char** argv) {
         camera_input = Toon::SteadyNanoseconds();
         meters_per_unit = hydra->meters_per_unit();
         scene_name = std::move(next_name);
-        pointer = {};
+        drag.Cancel();
         session->ResetScene();
         telemetry = {};
         last_present.reset();
@@ -486,11 +436,11 @@ int RunViewport(int argc, char** argv) {
         case Toon::viewport::EventType::PointerDown:
         case Toon::viewport::EventType::Scroll:
           if (!over_overlay) {
-            HandlePointer(event, pointer, camera, window->height());
+            HandlePointer(event, drag, camera, window->height());
           }
           break;
         default:
-          HandlePointer(event, pointer, camera, window->height());
+          HandlePointer(event, drag, camera, window->height());
           break;
         }
         const auto after_camera = camera.View(1.0F);
@@ -505,7 +455,7 @@ int RunViewport(int argc, char** argv) {
       if (open_file_requested) {
         open_file_requested = false;
         const std::string path = window->OpenFile(open_error);
-        pointer = {};
+        drag.Cancel();
         if (!path.empty()) {
           open_file(path);
         }

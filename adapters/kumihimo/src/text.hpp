@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // The Kumihimo host's text. FontId 0 keeps Kumihimo's placeholder glyphs,
-// which its Vulkan renderer draws itself, for the workspace's titles and
-// controls. The fonts compiled into Kumihimo, Inter ("ui") and JetBrains Mono
-// ("mono"), are shaped by its builtin stb_truetype shaper and drawn from a
-// frame-local glyph atlas, for measurements and their names. Views name the
-// three faces "placeholder", "ui" and "mono".
+// which its Vulkan renderer draws itself, for the workspace's title. The fonts
+// compiled into Kumihimo, Inter ("ui") and JetBrains Mono ("mono"), are shaped
+// by its builtin stb_truetype shaper and drawn from a frame-local glyph atlas,
+// for all other text. Views name the three faces "placeholder", "ui" and
+// "mono".
 #pragma once
 
 #include <kumihimo/fonts_builtin/builtin_font_shaper.hpp>

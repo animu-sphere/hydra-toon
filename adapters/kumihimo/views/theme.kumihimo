@@ -1,11 +1,10 @@
 // The workspace's look: the styles its elements take, over Kumihimo's widget
 // looks. The host gives Kumihimo's dark palette as the theme, which the
 // widgets read and which supplies the tokens below; their defaults are the
-// same dark values, for tools that load the views without the host. Titles,
-// headings and buttons keep Kumihimo's placeholder face; names of
-// measurements and settings use Inter ("ui") and their values JetBrains Mono
-// ("mono"), both compiled into Kumihimo. The host registers the three font
-// names.
+// same dark values, for tools that load the views without the host. The
+// title keeps Kumihimo's placeholder face; other text uses Inter ("ui") and
+// the values of measurements and settings JetBrains Mono ("mono"), both
+// compiled into Kumihimo. The host registers the three font names.
 
 token surface: color = #18181B
 token control: color = #2A2A2F
@@ -15,7 +14,7 @@ token text_secondary: color = #A1A1AA
 token accent: color = #A5A6FF
 
 style Workspace {
-    font: placeholder
+    font: ui
     font_size: 13
     color: token(text)
     overflow: clip
@@ -31,6 +30,7 @@ style Inspector {
 }
 
 style Title {
+    font: placeholder
     font_size: 18
     color: #FFFFFF
 }
@@ -39,10 +39,8 @@ style Muted {
     color: token(text_secondary)
 }
 
-// Sentences that wrap: Inter breaks between words, where the placeholder
-// face breaks between any two characters.
+// Sentences that wrap.
 style Note {
-    font: ui
     color: token(text_secondary)
 }
 
@@ -64,7 +62,8 @@ style Sections {
         hover { background: token(control_hover) }
     }
     part label { color: token(accent) }
-    part panel { padding: 8 0 4 0 }
+    // Indented, so a section's contents read as belonging to its header.
+    part panel { padding: 8 0 4 12 }
 }
 
 style Section {
@@ -95,7 +94,7 @@ style Error {
 
 // Buttons keep Kumihimo's look in the workspace's face and size.
 style Button {
-    font: placeholder
+    font: ui
     font_size: 13
 }
 

@@ -457,11 +457,20 @@ public:
       else if (wparam == VK_END)
         DispatchUi(kumihimo::KeyDown{kumihimo::Key::end});
       return 0;
-    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDOWN: {
+      if (drag_.active()) return 0;
+      // The UI sees a press in the scene too, which takes the focus off a
+      // text field; the drag that follows is the camera's.
+      const bool scene = panel_.IsScenePoint(point());
       DispatchUi(kumihimo::PointerDown{{1}, point()});
+      if (scene)
+        drag_.Press(Toon::viewport::PointerButton::Left, (wparam & MK_SHIFT) != 0,
+            GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
       SetCapture(window_);
       return 0;
+    }
     case WM_LBUTTONUP: {
+      if (!drag_.Release(Toon::viewport::PointerButton::Left) && drag_.active()) return 0;
       DispatchUi(kumihimo::PointerUp{{1}, point()}, true);
       if (GetCapture() == window_)
         ReleaseCapture();
@@ -469,34 +478,28 @@ public:
     }
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:
-      if (!panel_.IsScenePoint(point()) || panel_.resizing() || panel_.scrolling())
-        return 0;
-      dragging_ = true;
-      panning_ = message == WM_MBUTTONDOWN;
-      drag_ = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-      SetCapture(window_);
+      // Not while another press is held, on the UI or in the scene.
+      if (GetCapture() == window_ || !panel_.IsScenePoint(point())) return 0;
+      if (drag_.Press(message == WM_MBUTTONDOWN ? Toon::viewport::PointerButton::Middle
+                                                : Toon::viewport::PointerButton::Right,
+              false, GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)))
+        SetCapture(window_);
       return 0;
     case WM_RBUTTONUP:
     case WM_MBUTTONUP:
-      dragging_ = false;
-      if (GetCapture() == window_)
+      if (drag_.Release(message == WM_MBUTTONUP ? Toon::viewport::PointerButton::Middle
+                                                : Toon::viewport::PointerButton::Right) &&
+          GetCapture() == window_)
         ReleaseCapture();
       return 0;
     case WM_MOUSEMOVE: {
       TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT), TME_LEAVE, window_, 0};
       TrackMouseEvent(&track);
     }
-      if (dragging_ && camera_) {
-        const POINT now{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-        const float dx = static_cast<float>(now.x - drag_.x);
-        const float dy = static_cast<float>(now.y - drag_.y);
-        if (panning_)
-          camera_->Pan(dx, dy,
-              static_cast<float>(scene_pixels_.y1 - scene_pixels_.y0));
-        else
-          camera_->Orbit(dx, dy);
-        drag_ = now;
-      } else
+      if (drag_.active() && camera_)
+        drag_.Move(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam),
+            static_cast<float>(scene_pixels_.y1 - scene_pixels_.y0), *camera_);
+      else
         DispatchUi(kumihimo::PointerMove{{1}, point()});
       return 0;
     case WM_MOUSELEAVE:
@@ -517,7 +520,7 @@ public:
     }
     case WM_CAPTURECHANGED:
     case WM_KILLFOCUS:
-      dragging_ = false;
+      drag_.Cancel();
       DispatchUi(kumihimo::PointerCancel{{1}});
       return 0;
     case WM_SETCURSOR:
@@ -582,7 +585,7 @@ private:
       if (repeated) return true;
       panel_.SetHidden(!panel_.hidden());
       // A press the hidden UI held; the camera's drag goes on.
-      if (!dragging_ && GetCapture() == window_) ReleaseCapture();
+      if (!drag_.active() && GetCapture() == window_) ReleaseCapture();
       return true;
     case 'P':
       if (!repeated) save_capture_ = true;
@@ -2033,6 +2036,33 @@ private:
     SendMessageW(window_, WM_MOUSEMOVE, MK_RBUTTON, MAKELPARAM(50, 130));
     SendMessageW(window_, WM_RBUTTONUP, 0, MAKELPARAM(50, 130));
     Require(camera_->View(1).view == initial_camera, "inspector drag leaked to the camera");
+    // Drags in the scene move the camera as the native viewport's do.
+    const auto drag = [&](UINT down, UINT up, WPARAM held, auto move, const char* failure) {
+      const LONG x = static_cast<LONG>((scene_pixels_.x0 + scene_pixels_.x1) / 2);
+      const LONG y = static_cast<LONG>((scene_pixels_.y0 + scene_pixels_.y1) / 2);
+      auto expected = *camera_;
+      move(expected);
+      SendMessageW(window_, down, held, MAKELPARAM(x, y));
+      SendMessageW(window_, WM_MOUSEMOVE, held, MAKELPARAM(x + 40, y + 10));
+      SendMessageW(window_, up, held & MK_SHIFT, MAKELPARAM(x + 40, y + 10));
+      Require(camera_->View(1).view == expected.View(1).view &&
+                  camera_->View(1).view != initial_camera,
+          failure);
+      SendMessageW(window_, WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
+      Require(camera_->View(1).view == expected.View(1).view && GetCapture() != window_,
+          "a released drag still moves the camera");
+      SendMessageW(window_, WM_KEYDOWN, 'R', 0);
+    };
+    const auto pan = [&](Toon::viewport::OrbitCamera& camera) {
+      camera.Pan(40, 10, static_cast<float>(scene_pixels_.y1 - scene_pixels_.y0));
+    };
+    drag(WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON,
+        [](Toon::viewport::OrbitCamera& camera) { camera.Orbit(40, 10); }, "left drag did not orbit");
+    drag(WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON | MK_SHIFT, pan, "Shift+left drag did not pan");
+    drag(WM_MBUTTONDOWN, WM_MBUTTONUP, MK_MBUTTON, pan, "middle drag did not pan");
+    drag(WM_RBUTTONDOWN, WM_RBUTTONUP, MK_RBUTTON,
+        [](Toon::viewport::OrbitCamera& camera) { camera.Dolly(2); }, "right drag did not dolly");
+    Require(camera_->View(1).view == initial_camera, "R did not undo the drags");
     POINT wheel{20, 100};
     ClientToScreen(window_, &wheel);
     SendMessageW(window_, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA),
@@ -2614,10 +2644,9 @@ private:
   bool minimized_ = false;
   bool closed_ = false;
   bool handoff_ = true;
-  bool dragging_ = false;
-  bool panning_ = false;
   std::exception_ptr input_error_;
-  POINT drag_{};
+  // The drag that moves the camera, from a press in the scene.
+  Toon::viewport::CameraDrag drag_;
   toon_kumihimo::PixelRect scene_pixels_;
   std::uint64_t switch_clicks_ = 0;
   // P was pressed: the next frame drawn is saved, and where the last went.

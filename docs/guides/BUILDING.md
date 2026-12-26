@@ -730,14 +730,12 @@ An existing `tessera-usd` build directory is not reused: the intent, its
 option `TOON_ENABLE_KUMIHIMO` and Kumihimo's own `KUMIHIMO_` options are new
 names, so configure afresh.
 
-Text needs nothing installed. Kumihimo's builtin shaper shapes attribute names
-in Inter and values in JetBrains Mono. Both fonts are compiled into the host,
-and their SIL OFL 1.1 texts are copied to `kumihimo-fonts/` beside it. The
-title, section headings, buttons and help text keep Kumihimo's placeholder
-face; longer notes use Inter, which wraps between words. Kumihimo's tools
-are built too, so `kumihimo_view` checks the views
-before the panel builds, and a mistake in a view fails the build at its line
-and column.
+Text needs nothing installed. Kumihimo's builtin shaper shapes the UI's text in
+Inter and measured values in JetBrains Mono. Both fonts are compiled into the
+host, and their SIL OFL 1.1 texts are copied to `kumihimo-fonts/` beside it.
+The title keeps Kumihimo's placeholder face.
+Kumihimo's tools are built too, so `kumihimo_view` checks the views before the
+panel builds, and a mistake in a view fails the build at its line and column.
 
 The host opens a dedicated scene pane beside a resizable, scrollable
 Inspector, following `toon-viewport`'s Telemetry window. Its UI is written in
@@ -825,7 +823,8 @@ without rebuilding.
 | P | Capture the scene over its background, without the UI, to `toon-kumihimo-N.ppm` in the working directory |
 | 1 / 2 / 4 / 8 | Set the MSAA count |
 | Toolbar + / - | Dolly in / out |
-| Right drag / middle drag in the scene | Orbit / pan |
+| Left drag / middle or Shift+left drag in the scene | Orbit / pan |
+| Right drag in the scene, right / left | Dolly in / out |
 | Wheel in the scene / Inspector | Dolly / scroll; UI input does not move the camera |
 | Drag the Inspector scrollbar's thumb | Scroll the Inspector |
 | Drag the divider | Resize the Inspector |

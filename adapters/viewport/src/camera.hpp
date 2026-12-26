@@ -3,6 +3,8 @@
 // frames the scene, whatever camera the scene has.
 #pragma once
 
+#include "pointer.hpp"
+
 #include <toon/render_world.hpp>
 
 namespace Toon::viewport {
@@ -57,6 +59,27 @@ private:
   Pose framed_;
   // The framed scene's radius, which keeps the clip planes around it.
   float radius_ = 1.0F;
+};
+
+// The mouse drags that move the camera, the same in every viewport host: left
+// orbits, middle or Shift+left pans, and right dollies, in to the right and
+// out to the left. Positions are in window pixels.
+class CameraDrag {
+public:
+  // Starts the button's drag; false while another button's is under way.
+  bool Press(PointerButton button, bool shift, double x, double y);
+  // Ends the drag if this button started it; false otherwise.
+  bool Release(PointerButton button);
+  // Moves the camera by the drag, in a view `height` pixels tall.
+  void Move(double x, double y, float height, OrbitCamera& camera);
+  void Cancel();
+  [[nodiscard]] bool active() const { return button_ != PointerButton::None; }
+
+private:
+  PointerButton button_ = PointerButton::None;
+  bool pan_ = false;
+  double x_ = 0.0;
+  double y_ = 0.0;
 };
 
 } // namespace Toon::viewport
