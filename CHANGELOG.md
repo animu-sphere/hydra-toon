@@ -10,6 +10,12 @@ version has a record in [docs/releases/](docs/releases/README.md).
 
 ### Changed
 
+- `toon-kumihimo-host` draws a checkerboard background with an alternate
+  colour and a cell size, and takes `toon-viewport`'s keys: O hides the UI, P
+  captures the scene, 1/2/4/8 set the MSAA count, R resets the camera and F
+  frames the scene's current bounds. Space still switches the presentation
+  path. Renderer report 132 records the checks.
+
 - `toon-kumihimo-host` edits the offset, rotation and scale of an MToon
   material's nine textures, and lists the textures of other models and MMD's
   texture, sphere and toon tints. Its Draws section counts mesh parts and

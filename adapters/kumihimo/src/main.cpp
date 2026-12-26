@@ -9,6 +9,7 @@
 // presented frames against the CPU composite of their capture under the
 // validation layer; --measure writes both paths' timings as JSON.
 #include "camera.hpp"
+#include "checkerboard.hpp"
 #include "compare.hpp"
 #include "lending_host.hpp"
 #include "panel.hpp"
@@ -53,7 +54,8 @@ using toon_lending::Require;
 
 constexpr int kSkip = 77;
 // The renderer's own background is transparent, so its product is the
-// foreground alone; the Inspector's background colour is the clear behind it.
+// foreground alone; the Inspector's background lies behind it: the pass's
+// clear colour, or a checkerboard.
 
 void Check(VkResult result, const char* operation) {
   if (result != VK_SUCCESS) {
@@ -308,6 +310,7 @@ public:
     DestroyAtlas();
     DestroyReadback();
     DestroySwapchain();
+    checkerboard_.reset();
     if (pass_) vkDestroyRenderPass(device_, pass_, nullptr);
     if (sampler_) vkDestroySampler(device_, sampler_, nullptr);
     if (atlas_sampler_) vkDestroySampler(device_, atlas_sampler_, nullptr);
@@ -374,8 +377,9 @@ public:
         // Other keys, such as Space and F, type into the field.
       } else if (wparam == VK_SPACE && (lparam & (1LL << 30)) == 0)
         handoff_ = !handoff_;
-      else if (wparam == 'F' && camera_)
-        camera_->Reset();
+      else if (Shortcut(wparam, (lparam & (1LL << 30)) != 0)) {
+        // One of the native viewport's keys.
+      }
       else if (wparam == VK_ESCAPE) {
         if (panel_.resizing() || panel_.scrolling()) {
           DispatchUi(kumihimo::PointerCancel{{1}});
@@ -511,6 +515,57 @@ private:
     if (bytes <= 0) return;
     utf8.resize(static_cast<std::size_t>(bytes));
     DispatchUi(kumihimo::TextInput{std::move(utf8)});
+  }
+
+  // The native viewport's keys, outside a text field; false for the others.
+  bool Shortcut(WPARAM key, bool repeated) {
+    if (GetKeyState(VK_CONTROL) < 0) return false;
+    switch (key) {
+    case 'F':
+      if (camera_) camera_->Frame(Toon::viewport::SceneBounds(snapshot_));
+      return true;
+    case 'R':
+      if (camera_) camera_->Reset();
+      return true;
+    case 'O':
+      if (repeated) return true;
+      panel_.SetHidden(!panel_.hidden());
+      // A press the hidden UI held; the camera's drag goes on.
+      if (!dragging_ && GetCapture() == window_) ReleaseCapture();
+      return true;
+    case 'P':
+      if (!repeated) save_capture_ = true;
+      return true;
+    case '1':
+    case '2':
+    case '4':
+    case '8':
+      if (!repeated) panel_.SetSamples(static_cast<std::uint32_t>(key - '0'));
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  // The scene as shown, without the UI and the bones, written where the host
+  // runs, or beside the smoke's images; an earlier capture is never replaced.
+  void SaveCapture(const Toon::ColorProduct& product, const Toon::CompositeBackground& background) {
+    try {
+      const std::filesystem::path directory =
+          arguments_.smoke.empty() ? std::filesystem::current_path() : arguments_.smoke;
+      std::filesystem::path file;
+      for (std::uint32_t number = 1; file.empty() || std::filesystem::exists(file); ++number)
+        file = directory / ("toon-kumihimo-" + std::to_string(number) + ".ppm");
+      toon_kumihimo::WritePpm(file.string(), toon_kumihimo::Composite(product, background),
+          product.width, product.height, false);
+      captured_ = file;
+      panel_state_.capture = "Captured " + file.filename().string();
+      std::cout << "Captured " << product.width << 'x' << product.height << " to "
+                << file.string() << std::endl;
+    } catch (const std::exception& failure) {
+      panel_state_.capture = std::string("Capture failed: ") + failure.what();
+      std::cerr << panel_state_.capture << '\n';
+    }
   }
 
   // The keys a focused text field edits with, as Kumihimo's Win32 starter
@@ -824,6 +879,8 @@ private:
     CreateSceneRenderer();
 
     const std::filesystem::path directory = arguments_.kumihimo_shaders;
+    checkerboard_ = std::make_unique<toon_kumihimo::Checkerboard>(device_, pass_,
+        ReadSpirv(directory / "checkerboard.vert.spv"), ReadSpirv(directory / "checkerboard.frag.spv"));
     kumihimo_vertex_ = ReadSpirv(directory / "primitive.vertex.spv");
     kumihimo_fragment_ = ReadSpirv(directory / "primitive.fragment.spv");
     kumihimo_image_ = ReadSpirv(directory / "primitive.image.spv");
@@ -1293,7 +1350,7 @@ private:
     double render_ms = 0;
     double ui_ms = 0;            // The Inspector's update.
     Toon::ColorProduct product;  // The frame's product, when captured.
-    Toon::Float3 background;     // The clear colour behind it, linear RGB.
+    Toon::CompositeBackground background;  // What lies behind it.
     std::vector<std::uint8_t> presented;
   };
 
@@ -1434,6 +1491,7 @@ private:
     Toon::HandoffImage held;
     std::uint64_t handle = 0;
     const bool handoff = handoff_;
+    const bool save = std::exchange(save_capture_, false);
     const std::int64_t render_start = Toon::SteadyNanoseconds();
     if (handoff) {
       // A new extent starts a new ring generation, whose RenderHandoff may
@@ -1447,7 +1505,7 @@ private:
         handoff_width_ = width;
         handoff_height_ = height;
       }
-      if (capture) renderer_->RequestCapture();
+      if (capture || save) renderer_->RequestCapture();
       Toon::HandoffImage image;
       const auto status = renderer_->RenderHandoff(draws_, width, height, image, error);
       Require(status == Toon::HandoffStatus::Rendered, "RenderHandoff: " + error);
@@ -1460,8 +1518,8 @@ private:
       handle = upload_.handle;
     }
     result.render_ms = Milliseconds(render_start, Toon::SteadyNanoseconds());
-    // The avatar is a premultiplied image in the scene pane, over the clear
-    // colour and under the bones and the toolbar.
+    // The avatar is a premultiplied image in the scene pane, over the
+    // background and under the bones and the toolbar.
     const std::int64_t overlay_start = Toon::SteadyNanoseconds();
     kumihimo::ExternalTexture scene{"scene", {handle}, {width, height}, {{0, 0}, {1, 1}}, {}};
     scene.overlay.commands = SkeletonOverlay(*request, scene);
@@ -1523,7 +1581,8 @@ private:
     if (!handoff) RecordUpload(color_);
     RecordAtlas(glyphs.pages);
     VkClearValue clear{};
-    clear.color = {{result.background.x, result.background.y, result.background.z, 1.0F}};
+    const auto& behind = result.background.color;
+    clear.color = {{behind.x, behind.y, behind.z, 1.0F}};
     VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     pass.renderPass = pass_;
     pass.framebuffer = framebuffers_[index];
@@ -1531,6 +1590,8 @@ private:
     pass.clearValueCount = 1;
     pass.pClearValues = &clear;
     vkCmdBeginRenderPass(commands_, &pass, VK_SUBPASS_CONTENTS_INLINE);
+    if (result.background.checkerboard)
+      checkerboard_->Record(commands_, extent_, scene_pixels_, result.background);
     kumihimo_->set_target({commands_, extent_});
     Check(kumihimo_->submit({kumihimo_frame_ + 1, logical, scale_}, glyphs.draw_list),
         "Kumihimo submit");
@@ -1586,16 +1647,19 @@ private:
       Check(presented, "vkQueuePresentKHR");
     }
 
-    if (capture) {
+    if (capture || save) {
       WaitFrame();
-      result.presented.assign(static_cast<const std::uint8_t*>(readback_.mapped),
-          static_cast<const std::uint8_t*>(readback_.mapped) + readback_.size);
       if (handoff) {
         Require(renderer_->TakeCapture(result.product, error), "TakeCapture: " + error);
       } else {
         result.product = color_;
       }
     }
+    if (capture) {
+      result.presented.assign(static_cast<const std::uint8_t*>(readback_.mapped),
+          static_cast<const std::uint8_t*>(readback_.mapped) + readback_.size);
+    }
+    if (save) SaveCapture(result.product, result.background);
     result.drawn = true;
     const std::int64_t end = Toon::SteadyNanoseconds();
     result.frame_ms = Milliseconds(start, end);
@@ -1675,17 +1739,19 @@ private:
       // Frames in flight settle before the captured frame.
       for (int i = 0; i < 4; ++i) (void)Drawn(false);
       FrameResult frame = Drawn(true);
-      const kumihimo::Rect bounds = panel_.bounds("toolbar");
+      const kumihimo::Rect bounds = panel_.hidden() ? kumihimo::Rect{} : panel_.bounds("toolbar");
       // The toolbar's pixels, one wider on each side for its edge coverage.
       const auto pixel = [&](float logical, std::uint32_t limit, float offset) {
         const double value = std::floor(static_cast<double>(logical) * scale_ + offset);
         return static_cast<std::uint32_t>(std::clamp(value, 0.0, static_cast<double>(limit)));
       };
       toon_kumihimo::PixelRect excluded;
-      excluded.x0 = pixel(bounds.origin.x, extent_.width, -1);
-      excluded.y0 = pixel(bounds.origin.y, extent_.height, -1);
-      excluded.x1 = pixel(bounds.origin.x + bounds.size.width, extent_.width, 2);
-      excluded.y1 = pixel(bounds.origin.y + bounds.size.height, extent_.height, 2);
+      if (!panel_.hidden()) {
+        excluded.x0 = pixel(bounds.origin.x, extent_.width, -1);
+        excluded.y0 = pixel(bounds.origin.y, extent_.height, -1);
+        excluded.x1 = pixel(bounds.origin.x + bounds.size.width, extent_.width, 2);
+        excluded.y1 = pixel(bounds.origin.y + bounds.size.height, extent_.height, 2);
+      }
       const bool bgra = format_ == VK_FORMAT_B8G8R8A8_SRGB;
       const auto comparison = toon_kumihimo::CompareComposite(frame.presented, extent_.width,
           extent_.height, bgra, frame.product, frame.background, scene_pixels_, excluded);
@@ -1830,6 +1896,73 @@ private:
     Require(samples_ == initial_samples && panel_state_.sample_changes == 2,
         "the MSAA option did not restore the sample count, or its changes were not counted");
     compare("msaa-restored");
+    // The native viewport's keys choose the count too.
+    const auto key = [&](WPARAM code) { SendMessageW(window_, WM_KEYDOWN, code, 0); };
+    key(initial_samples == 1 ? '2' : '1');
+    (void)Drawn(false);
+    Require(samples_ == (initial_samples == 1 ? 2U : 1U), "a digit did not change the MSAA count");
+    key(static_cast<WPARAM>('0' + initial_samples));
+    (void)Drawn(false);
+    Require(samples_ == initial_samples, "a digit did not restore the MSAA count");
+    // The checkerboard, 16 pixels a cell from the scene's corner, on both
+    // paths; then the scene alone, whose capture is what the window shows.
+    reveal("sections-header-background", -1);
+    click("sections-header-background");
+    reveal("checkerboard", -1);
+    click("checkerboard");
+    Require(panel_.settings().background.checkerboard, "the checkbox did not select the checkerboard");
+    compare("checkerboard");
+    key(VK_SPACE);
+    compare("checkerboard-readback");
+    key(VK_SPACE);
+    const float offset = panel_.inspector_scroll();
+    const auto pane = scene_pixels_;
+    key('O');
+    compare("ui-hidden");
+    Require(panel_.hidden() && scene_pixels_.x0 == 0 && scene_pixels_.x1 == extent_.width &&
+                scene_pixels_.y1 == extent_.height,
+        "O did not give the scene the window");
+    const FrameResult alone = Drawn(true);
+    for (const bool path : {true, false}) {
+      handoff_ = path;
+      captured_.clear();
+      key('P');
+      (void)Drawn(false);
+      Require(!captured_.empty(), "P did not capture the scene");
+      std::ifstream file(captured_, std::ios::binary);
+      std::string magic;
+      std::uint32_t w = 0, h = 0, limit = 0;
+      file >> magic >> w >> h >> limit;
+      file.get();
+      std::vector<char> rgb(static_cast<std::size_t>(extent_.width) * extent_.height * 3);
+      file.read(rgb.data(), static_cast<std::streamsize>(rgb.size()));
+      Require(file.good() && magic == "P6" && w == extent_.width && h == extent_.height,
+          "the capture is not the scene's image");
+      int largest = 0;
+      const bool bgra = format_ == VK_FORMAT_B8G8R8A8_SRGB;
+      for (std::size_t i = 0; i < rgb.size(); ++i) {
+        const std::size_t c = i % 3;
+        const int shown = alone.presented[i / 3 * 4 + (bgra ? 2 - c : c)];
+        largest = std::max(largest, std::abs(shown - static_cast<std::uint8_t>(rgb[i])));
+      }
+      Require(largest <= 1, "the capture differs from the window");
+      file.close();
+      std::filesystem::remove(captured_);
+    }
+    handoff_ = true;
+    const auto view = camera_->View(1).view;
+    key('O');
+    (void)Drawn(false);
+    (void)Drawn(false);
+    Require(!panel_.hidden() && panel_.inspector_scroll() == offset && scene_pixels_.x0 == pane.x0 &&
+                camera_->View(1).view == view,
+        "O did not bring the UI back as it was");
+    camera_->Orbit(30, 10);
+    key('R');
+    Require(camera_->View(1).view == initial_camera, "R did not reset the camera");
+    click("checkerboard");
+    click("sections-header-background");
+    compare("ui-shown");
     // The Animation section's transport: wheel its Step button into view,
     // step to the next time code, which syncs Hydra once, compare that frame,
     // and return to the start.
@@ -2091,6 +2224,10 @@ private:
   POINT drag_{};
   toon_kumihimo::PixelRect scene_pixels_;
   std::uint64_t switch_clicks_ = 0;
+  // P was pressed: the next frame drawn is saved, and where the last went.
+  bool save_capture_ = false;
+  std::filesystem::path captured_;
+  std::unique_ptr<toon_kumihimo::Checkerboard> checkerboard_;
 
   std::unique_ptr<Toon::viewport::HydraScene> scene_;
   // The scene's evaluated values, which the Morphs and Materials sections

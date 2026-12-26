@@ -42,6 +42,8 @@ struct PanelState {
   std::string scene;
   // Why the last Open File failed; empty after a stage opened.
   std::string open_error;
+  // Where the last P capture went, or why it failed; empty before one.
+  std::string capture;
   std::string device;
   bool handoff = true;
   std::uint64_t frame = 0;
@@ -147,8 +149,9 @@ struct RenderSettings {
   // Samples per pixel the Inspector requests; the host rebuilds its renderer
   // when this differs from what it draws with.
   std::uint32_t samples = 4;
-  // The scene's clear colour, linear RGB.
-  Toon::Float3 background{0.05F, 0.10F, 0.15F};
+  // Behind the scene, as toon-viewport's compositor draws it: a colour, or a
+  // checkerboard of two.
+  Toon::CompositeBackground background;
   bool outlines = true;
   bool shadows = true;
   bool mmd_self_shadow = true;
@@ -192,6 +195,12 @@ public:
   [[nodiscard]] std::vector<PanelAction> Dispatch(const kumihimo::InputEvent& event);
 
   [[nodiscard]] RenderSettings settings() const;
+  // Requests an MSAA count as its radio option does; 1, 2, 4 or 8.
+  void SetSamples(std::uint32_t samples);
+  // Hides the Inspector, the toolbar and the skeleton's bones, so the scene
+  // fills the window, or shows them again as they were.
+  void SetHidden(bool hidden);
+  [[nodiscard]] bool hidden() const;
   // Whether a text field has focus, which takes typed characters and the
   // editing keys instead of the host's shortcuts.
   [[nodiscard]] bool editing() const;
@@ -263,6 +272,8 @@ private:
   std::chrono::microseconds time_{0};
   PanelState state_;
   kumihimo::Size size_{};
+  // The Inspector's offset while it is hidden.
+  float hidden_scroll_ = 0;
   // Morphs: the mesh the section shows, the weight its Slider holds, the
   // weights the scene last showed it with and the meshes overridden.
   std::optional<Toon::MeshId> morph_mesh_;

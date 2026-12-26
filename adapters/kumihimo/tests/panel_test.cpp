@@ -206,6 +206,8 @@ void CompositeContract() {
   product.payload.resize(24, 0);
   std::vector<std::uint8_t> presented(6 * 4 * 4, 255);
   const PixelRect region{3, 1, 5, 3};
+  Toon::CompositeBackground black;
+  black.color = {0, 0, 0};
   for (std::uint32_t y = 1; y < 3; ++y) {
     for (std::uint32_t x = 3; x < 5; ++x) {
       for (std::uint32_t c = 0; c < 3; ++c)
@@ -213,22 +215,95 @@ void CompositeContract() {
     }
   }
   for (const bool bgra : {false, true}) {
-    auto result = CompareComposite(presented, 6, 4, bgra, product, {}, region, {});
+    auto result = CompareComposite(presented, 6, 4, bgra, product, black, region, {});
     Require(result.pixels == 4 && result.exact == 4 && result.max_difference == 0,
         "comparison must map a padded product into its offset scene region");
     presented[(1 * 6 + 3) * 4] = 255;
-    result = CompareComposite(presented, 6, 4, bgra, product, {}, region, {3, 1, 4, 2});
+    result = CompareComposite(presented, 6, 4, bgra, product, black, region, {3, 1, 4, 2});
     Require(result.pixels == 3 && result.exact == 3,
         "comparison must exclude only toolbar pixels inside the scene");
     presented[(1 * 6 + 3) * 4] = 0;
   }
   bool rejected = false;
   try {
-    (void)CompareComposite(presented, 6, 4, false, product, {}, {5, 1, 7, 3}, {});
+    (void)CompareComposite(presented, 6, 4, false, product, black, {5, 1, 7, 3}, {});
   } catch (const std::runtime_error&) {
     rejected = true;
   }
   Require(rejected, "comparison must reject a region outside the swapchain");
+  // A checkerboard starts at the scene's corner, wherever the scene is, and
+  // a saved capture is what the comparison expects of the window.
+  Toon::CompositeBackground checker;
+  checker.checkerboard = true;
+  checker.checker_size = 1;
+  checker.color = {0, 0, 0};
+  checker.alternate = {1, 1, 1};
+  product.payload[3] = 255;  // An opaque black texel covers its cell.
+  product.payload[4] = product.payload[5] = product.payload[6] = product.payload[7] = 0;
+  const auto image = Composite(product, checker);
+  Require(image.size() == 16 && image[0] == 0 && image[4] == 255 && image[8] == 255 && image[12] == 0 &&
+              image[3] == 255,
+      "the capture must composite the product over the checkerboard");
+  for (std::uint32_t y = 0; y < 2; ++y) {
+    for (std::uint32_t x = 0; x < 2; ++x) {
+      for (std::uint32_t c = 0; c < 4; ++c)
+        presented[((y + 1) * 6 + x + 3) * 4 + c] = image[(y * 2 + x) * 4 + c];
+    }
+  }
+  const auto matched = CompareComposite(presented, 6, 4, false, product, checker, region, {});
+  Require(matched.pixels == 4 && matched.exact == 4, "comparison must follow the checkerboard's cells");
+}
+
+// Background, the MSAA keys and the hidden UI.
+void VisibilityContract() {
+  using namespace kumihimo;
+  toon_kumihimo::Panel panel(4, {}, toon_kumihimo::Sections::open);
+  toon_kumihimo::PanelState state;
+  const Size size{1024, 600};
+  std::int64_t time = 0;
+  const auto event = [&](auto data) {
+    return panel.Dispatch({std::chrono::microseconds(++time), std::move(data)});
+  };
+  const auto missing = [&](const char* id) {
+    try {
+      (void)panel.bounds(id);
+      return false;
+    } catch (const std::runtime_error&) {
+      return true;
+    }
+  };
+  panel.Update(state, size);
+  Require(!panel.settings().background.checkerboard && missing("checker-size"), "the background starts as one colour");
+  for (int step = 0; step < 200 && panel.focused() != "checkerboard"; ++step) (void)event(FocusNext{});
+  (void)event(Activate{});
+  panel.Update(state, size);
+  Require(panel.settings().background.checkerboard && panel.settings().background.checker_size == 16 &&
+              !missing("alternate") && !missing("checker-size"),
+      "the checkerboard shows its alternate colour and cell size");
+  for (int step = 0; step < 9 && panel.focused() != "checker-size"; ++step) (void)event(FocusNext{});
+  (void)event(KeyDown{Key::home});
+  Require(panel.settings().background.checker_size == 1, "Home must reach one pixel a cell");
+  panel.SetSamples(8);
+  Require(panel.settings().samples == 8, "the host's keys must choose the MSAA count");
+
+  (void)event(Scroll{{100, 300}, {0, 200}});
+  const float offset = panel.inspector_scroll(), sidebar = panel.sidebar_size();
+  Require(offset > 0, "the inspector must scroll");
+  (void)event(PointerDown{{1}, Center(panel.bounds("workspace-handle"))});
+  Require(panel.resizing(), "the divider must take the press");
+  panel.SetHidden(true);
+  panel.Update(state, size);
+  const auto scene = panel.bounds("scene");
+  Require(panel.hidden() && missing("inspector") && missing("toolbar") && !panel.resizing() &&
+              scene.origin.x == 0 && scene.size.width == size.width && scene.size.height == size.height,
+      "hiding the UI must give the scene the window");
+  Require(!panel.HitsSplitter({sidebar, 300}) && panel.IsScenePoint({20, 300}) && panel.SceneRequest(1.0F),
+      "the scene must take the hidden UI's place");
+  panel.SetHidden(false);
+  panel.Update(state, size);
+  Require(!missing("toolbar") && panel.inspector_scroll() == offset && panel.sidebar_size() == sidebar &&
+              panel.settings().samples == 8,
+      "the UI must come back as it was");
 }
 
 // Typing: a focused number field reports editing, so the host routes
@@ -554,6 +629,7 @@ int main() {
     SkeletonContract();
     TimingContract();
     CompositeContract();
+    VisibilityContract();
     std::cout << "Kumihimo workspace layout, input and composite contracts passed\n";
     return 0;
   } catch (const std::exception& error) {

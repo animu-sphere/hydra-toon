@@ -757,7 +757,8 @@ sections:
 
 - **Rendering** (open at start): MSAA x1/x2/x4/x8, outlines, shadows, MMD
   self-shadow and MMD morph tints.
-- **Background**: a colour picker for the clear colour behind the scene.
+- **Background**: the colour behind the scene, or a checkerboard with an
+  alternate colour and a cell size in physical pixels.
 - **Shadow views** (open at start): the shadow statistics, resolution, depth
   and normal bias, filter radius, and Reset.
 - **Lighting and material**: scene lights, the key-light direction (X, Y, Z),
@@ -816,7 +817,11 @@ without rebuilding.
 | Animation buttons, Time code and Speed sliders, Loop | Drive playback |
 | Rows of the mesh, weight, material, texture, skeleton and joint tables: press, or arrows, Home / End and Enter | Choose the entry the section edits, lists or highlights |
 | Typing in a focused number field, Enter | Edit a value and commit it |
-| Reset toolbar button, or F | Reset the camera to the framed scene |
+| Reset toolbar button, or R | Reset the camera to the framed scene |
+| F | Frame the scene's current bounds |
+| O | Hide / show the UI and the bones; the scene fills the window while hidden |
+| P | Capture the scene over its background, without the UI, to `toon-kumihimo-N.ppm` in the working directory |
+| 1 / 2 / 4 / 8 | Set the MSAA count |
 | Toolbar + / - | Dolly in / out |
 | Right drag / middle drag in the scene | Orbit / pan |
 | Wheel in the scene / Inspector | Dolly / scroll; UI input does not move the camera |
@@ -840,9 +845,12 @@ This remains an opt-in, non-installed GPU handoff host, not a replacement for
 `toon-viewport` or its ImGui controls. It does not have the avatar-runtime
 section or the shadow-view previews. Report 129 lists [what is not ported](../reports/renderer/129-2026-12-26-kumihimo-v0110.md#what-is-not-ported)
 and what each item needs; [report 130](../reports/renderer/130-2026-12-26-kumihimo-small-ports.md)
-ports the first group and
+ports the first group,
 [report 131](../reports/renderer/131-2026-12-26-offscreen-pass-statistics.md)
-the statistics by pass. Morphs and Materials edit one chosen entry at a time. Each frame's Inspector update grows with the sections open (about 0.5 ms
+the statistics by pass and
+[report 132](../reports/renderer/132-2026-12-26-kumihimo-checkerboard-keys.md)
+the checkerboard and the keys. The letter and digit keys are ignored with
+Ctrl held and while a text field has the focus. Morphs and Materials edit one chosen entry at a time. Each frame's Inspector update grows with the sections open (about 0.5 ms
 all closed, 1.6 ms all open; report 129). Space switches the path here rather than
 playing. Scene editing, avatar runtime playback and localization are not part
 of this UI slice.
@@ -852,8 +860,9 @@ the presented scene region outside the toolbar with the CPU composite of its
 product through camera controls, divider dragging, window resize, both
 paths, an MSAA change that recreates the renderer, a step to the next
 time code that syncs Hydra once, a morph override without a sync, the
-skeleton overlay drawn and then hidden, and Open File of the same stage and
-of a missing one. It also checks the Materials list and the Timing tables,
+skeleton overlay drawn and then hidden, Open File of the same stage and
+of a missing one, the checkerboard, and the UI hidden with a capture on each
+path. It also checks the Materials list and the Timing tables,
 and native
 keyboard activation, a scrollbar thumb drag, UI/camera input isolation and
 capture cancellation. CTest registers 1x and 4x MSAA smokes plus the

@@ -352,6 +352,8 @@ struct Panel::Names {
   Names(ui::Runtime& r, std::uint32_t samples, Sections sections)
       : scene(r.state<std::string>("scene", "")),
         open_error(r.state<std::string>("open_error", "")),
+        capture(r.state<std::string>("capture", "")),
+        ui_hidden(r.state<bool>("ui_hidden", false)),
         device(r.state<std::string>("device", "")),
         mode(r.state<std::string>("mode", "")),
         path(r.state<std::string>("path", "")),
@@ -377,8 +379,12 @@ struct Panel::Names {
         uploads_open(r.state<bool>("uploads_open", Open(sections, false))),
         session_open(r.state<bool>("session_open", Open(sections, false))),
         msaa(r.state<std::string>("msaa", SamplesKey(samples))),
-        background(r.state<kumihimo::HsvColor>("background", Hsv(RenderSettings{}.background))),
+        background(r.state<kumihimo::HsvColor>("background", Hsv(RenderSettings{}.background.color))),
         background_open(r.state<bool>("background_open", false)),
+        checkerboard(r.state<bool>("checkerboard", false)),
+        alternate(r.state<kumihimo::HsvColor>("alternate", Hsv(RenderSettings{}.background.alternate))),
+        alternate_open(r.state<bool>("alternate_open", false)),
+        checker_size(r.state<float>("checker_size", static_cast<float>(RenderSettings{}.background.checker_size))),
         outlines(r.state<bool>("outlines", true)),
         shadows(r.state<bool>("shadows", true)),
         mmd_self_shadow(r.state<bool>("mmd_self_shadow", true)),
@@ -456,7 +462,9 @@ struct Panel::Names {
     }
   }
 
-  kumihimo::Signal<std::string> scene, open_error, device, mode, path, summary;
+  kumihimo::Signal<std::string> scene, open_error, capture;
+  kumihimo::Signal<bool> ui_hidden;
+  kumihimo::Signal<std::string> device, mode, path, summary;
   kumihimo::Signal<std::vector<ui::ViewRecord>> frame_rows, shadow_rows, draw_rows, upload_rows,
       session_rows;
   kumihimo::Signal<std::vector<ui::PlotSeries>> frame_series;
@@ -467,7 +475,10 @@ struct Panel::Names {
       frame_open, draws_open, uploads_open, session_open;
   kumihimo::Signal<std::string> msaa;
   kumihimo::Signal<kumihimo::HsvColor> background;
-  kumihimo::Signal<bool> background_open;
+  kumihimo::Signal<bool> background_open, checkerboard;
+  kumihimo::Signal<kumihimo::HsvColor> alternate;
+  kumihimo::Signal<bool> alternate_open;
+  kumihimo::Signal<float> checker_size;
   kumihimo::Signal<bool> outlines, shadows, mmd_self_shadow, mmd_morph_tints;
   kumihimo::Signal<std::string> shadow_resolution;
   kumihimo::Signal<float> depth_bias, normal_bias, filter_radius;
@@ -630,6 +641,7 @@ void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
     const auto& n = *names_;
     change.set(n.scene, state.scene);
     change.set(n.open_error, state.open_error);
+    change.set(n.capture, state.capture);
     change.set(n.device, state.device);
     change.set(n.mode, Format("%u x %u  %ux MSAA", state.width, state.height, state.samples));
     change.set(n.path, std::string(state.handoff ? "GPU handoff" : "CPU readback"));
@@ -806,7 +818,10 @@ RenderSettings Panel::settings() const {
   const auto& n = *names_;
   RenderSettings settings;
   settings.samples = Samples(n.msaa.read());
-  settings.background = Linear(n.background.read());
+  settings.background.checkerboard = n.checkerboard.read();
+  settings.background.color = Linear(n.background.read());
+  settings.background.alternate = Linear(n.alternate.read());
+  settings.background.checker_size = static_cast<std::uint32_t>(std::clamp(n.checker_size.read(), 1.0F, 128.0F));
   settings.outlines = n.outlines.read();
   settings.shadows = n.shadows.read();
   settings.mmd_self_shadow = n.mmd_self_shadow.read();
@@ -823,6 +838,29 @@ RenderSettings Panel::settings() const {
   settings.playback_speed = n.speed.read();
   settings.loop = n.loop.read();
   return settings;
+}
+
+void Panel::SetSamples(std::uint32_t samples) {
+  Take(runtime_->update([&](ui::Change& change) { change.set(names_->msaa, SamplesKey(samples)); }),
+      "workspace samples rejected");
+}
+
+void Panel::SetHidden(bool hidden) {
+  if (hidden == names_->ui_hidden.read()) return;
+  if (hidden) {
+    hidden_scroll_ = inspector_scroll();
+    // Nothing held or hovered outlives the controls.
+    (void)Dispatch({time_, kumihimo::PointerCancel{{1}}});
+  }
+  Take(runtime_->update([&](ui::Change& change) {
+    change.set(names_->ui_hidden, hidden);
+    if (!hidden) change.scroll("inspector", {0, hidden_scroll_});
+  }), "workspace visibility rejected");
+  Settle();
+}
+
+bool Panel::hidden() const {
+  return names_->ui_hidden.read();
 }
 
 double Panel::seek_time() const {
@@ -979,7 +1017,7 @@ bool Panel::wants_skeletons() const {
 
 SkeletonView Panel::skeleton_view() const {
   const auto& n = *names_;
-  SkeletonView view{n.show_skeleton.read(), n.joint_labels.read(), {}, {}};
+  SkeletonView view{n.show_skeleton.read() && !hidden(), n.joint_labels.read(), {}, {}};
   const std::string joint = n.joint.read();
   if (!skeleton_ || n.skeleton.read() != *skeleton_) return view;
   for (std::size_t index = 0; index < joint_names_.size(); ++index) {
@@ -1123,7 +1161,7 @@ bool Panel::scrolling() const {
 }
 
 bool Panel::HitsSplitter(kumihimo::Point position) const {
-  return Contains(bounds("workspace-handle"), position);
+  return !hidden() && Contains(bounds("workspace-handle"), position);
 }
 
 float Panel::sidebar_size() const {
