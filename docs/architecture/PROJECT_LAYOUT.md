@@ -40,7 +40,7 @@ that moment every file is project-owned; the template is not re-applied.
 | `adapters/headless/` | `toon-headless` | — | headless runner; writes `renderer-report.json` |
 | `adapters/viewport/` | `toon-viewport`, `toon-viewport-imgui` | — | standalone GLFW window with a Dear ImGui overlay, the renderer's main evaluation host ([design policy §31](../design/DESIGN_POLICY.md#31-evaluation-hosts)); optional (`TOON_ENABLE_VIEWPORT`); with the Hydra adapter in the same build, it links `toon-hydra2-runtime` and hosts a USD stage (`--usd`) |
 | `adapters/hydra2/` | `hdToon`, `toon-hydra2-runtime` | — | the `HdRenderDelegate` adapter; optional (`TOON_ENABLE_HYDRA2`) |
-| `adapters/kumihimo/` | `toon-kumihimo-host`, `toon-kumihimo-vrm` | — | Win32 example host: a GPU-handoff scene pane, resizable Inspector and Kumihimo camera toolbar in one swapchain ([GPU handoff policy §9](../design/GPU_HANDOFF_POLICY.md#9-consumers)); optional (`TOON_ENABLE_KUMIHIMO`), with the Hydra adapter; never installed |
+| `adapters/kumihimo/` | `toon-kumihimo-host`, `toon-kumihimo-vrm`, `toon-kumihimo-mmd` | — | Win32 example host: a GPU-handoff scene pane, resizable Inspector and Kumihimo camera toolbar in one swapchain ([GPU handoff policy §9](../design/GPU_HANDOFF_POLICY.md#9-consumers)); optional (`TOON_ENABLE_KUMIHIMO`), with the Hydra adapter; never installed |
 | `adapters/fast/` | `toon-avatar-state` | `Toon::AvatarState` | optional revision-4/5 runtime state consumer (`TOON_ENABLE_AVATAR_STATE`); only the runtime C headers are required, with snapshot calls supplied by the host |
 | `adapters/viewport/` | `toon-viewport-mmd` | — | optional native application host (`TOON_MMD_RUNTIME_VIEWPORT`) consuming installed runtime MMD/Jolt snapshots through resident resources; never installed; no physics evaluation in renderer core |
 | `validation/` | CTest only | — | core boundary, core unit, evidence and install-tree checks |
@@ -694,6 +694,7 @@ backend/webgpu ──┘
 | WebGPU viewport hosting Hydra | `ost build --profile lookdev --intent webgpu-usd` | `lookdev` or `usd` | yes |
 | Kumihimo host | `ost build --profile lookdev --intent kumihimo-usd` | `lookdev` or `usd` | yes |
 | Kumihimo host of live VRM avatars | `ost build --profile usd --intent kumihimo-vrm` | `usd` | yes |
+| Kumihimo host of live MMD avatars | `ost build --profile usd --intent kumihimo-mmd` | `usd` | yes |
 
 The `hydra` intent (`TOON_ENABLE_HYDRA2=ON`), the `viewport-usd` intent
 (`TOON_ENABLE_HYDRA2=ON`, `TOON_ENABLE_VIEWPORT=ON`) and the `webgpu` intent
@@ -716,7 +717,9 @@ playback transport, skeleton-debug and telemetry sources. The `kumihimo-vrm`
 intent adds `TOON_ENABLE_AVATAR_STATE=ON` and `TOON_KUMIHIMO_VRM=ON`:
 `toon-kumihimo-vrm`, the same sources with `toon-viewport`'s `vrm_runtime.cpp`,
 links the pulled `avatarVrmSession`, which `cmake/ToonAvatarSession.cmake`
-finds from the pins.
+finds from the pins. `kumihimo-mmd` does the same with `TOON_KUMIHIMO_MMD=ON`,
+`toon-kumihimo-mmd`, `mmd_runtime.cpp` and `avatarMmdSession`, and also finds
+the Jolt SDK that `scripts/build_jolt_sdk.py` builds.
 No renderer-core or installed target depends on the UI. No other intent and
 not the published package links Kumihimo. `ost renderer view` and `ost renderer viewport` request
 their adapter through `OST_RENDERER_ADAPTERS` (`hydra2`, `viewport`); the

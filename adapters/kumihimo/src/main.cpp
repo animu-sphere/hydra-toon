@@ -107,7 +107,7 @@ Arguments Parse(int argc, char** argv) {
       return argv[++at];
     };
     const auto number = [&] { return static_cast<std::uint32_t>(std::stoul(value())); };
-#if TOON_KUMIHIMO_HAS_AVATAR_RUNTIME
+#if TOON_KUMIHIMO_HAS_AVATAR_RUNTIME && !TOON_KUMIHIMO_AVATAR_IS_MMD
     const auto on_off = [&] {
       const std::string chosen = value();
       Require(chosen == "on" || chosen == "off", argument + " is on or off");
@@ -137,9 +137,13 @@ Arguments Parse(int argc, char** argv) {
 #if TOON_KUMIHIMO_HAS_AVATAR_RUNTIME
     else if (argument == "--avatar-motion") arguments.avatar.motion = value();
     else if (argument == "--play") arguments.avatar.play = true;
+#if TOON_KUMIHIMO_AVATAR_IS_MMD
+    else if (argument == "--avatar-model") arguments.avatar.model = value();
+#else
     else if (argument == "--vrm-face") arguments.avatar.face = true;
     else if (argument == "--secondary-motion") arguments.avatar.secondary_motion = on_off();
     else if (argument == "--loop") arguments.avatar.loop = on_off();
+#endif
 #endif
     else Require(false, "unknown argument " + argument);
   }
@@ -149,11 +153,13 @@ Arguments Parse(int argc, char** argv) {
       "[--samples N] [--width W] [--height H] [--readback] "
       "[--views DIR] [--sections default|closed|open] [--smoke DIR | "
       "--measure FILE [--frames N] [--warmup N]]"
-#if TOON_KUMIHIMO_HAS_AVATAR_RUNTIME
+#if TOON_KUMIHIMO_AVATAR_IS_MMD
+      " [--avatar-motion FILE [--play] [--avatar-model FILE]]"
+#elif TOON_KUMIHIMO_HAS_AVATAR_RUNTIME
       " [--avatar-motion FILE [--play] [--loop on|off] [--secondary-motion on|off] [--vrm-face]]"
 #endif
   );
-  Require(!arguments.avatar.motion.empty() || (!arguments.avatar.play && !arguments.avatar.face &&
+  Require(!arguments.avatar.motion.empty() || (!arguments.avatar.play && !arguments.avatar.face && arguments.avatar.model.empty() &&
               arguments.avatar.secondary_motion && arguments.avatar.loop),
       "the live avatar's options need --avatar-motion");
   Require(arguments.smoke.empty() || arguments.measure.empty(),
@@ -810,7 +816,7 @@ private:
     try {
       scene = Toon::viewport::HydraScene::Open(path);
       scene->Update(snapshot);
-      avatar = StartAvatar(*scene, snapshot);
+      avatar = StartAvatar(*scene, snapshot, path);
     } catch (const std::exception& failure) {
       return failure.what();
     }
@@ -840,18 +846,23 @@ private:
 
   // The session of `scene`'s avatar, its first result applied to `snapshot`;
   // null without a motion. Throws when the runtime refuses the avatar.
-  std::unique_ptr<Avatar> StartAvatar(
-      const Toon::viewport::HydraScene& scene, Toon::FrameSnapshot& snapshot) {
+  std::unique_ptr<Avatar> StartAvatar(const Toon::viewport::HydraScene& scene,
+      Toon::FrameSnapshot& snapshot, const std::string& path) {
     std::unique_ptr<Avatar> avatar;
 #if TOON_KUMIHIMO_HAS_AVATAR_RUNTIME
     if (arguments_.avatar.motion.empty()) return avatar;
+    // --avatar-model names the PMX of the stage given beside it, not of one
+    // opened later.
+    auto options = arguments_.avatar;
+    if (path != arguments_.stage) options.model.clear();
     // A new epoch tells the adapter apart scenes whose ids coincide.
-    avatar = Avatar::Start(scene, snapshot, ++avatar_epoch_, arguments_.avatar);
+    avatar = Avatar::Start(scene, snapshot, ++avatar_epoch_, options);
     std::string error;
     Require(avatar->Apply(snapshot, false, error), "avatar runtime: " + error);
 #else
     (void)scene;
     (void)snapshot;
+    (void)path;
 #endif
     return avatar;
   }
@@ -2344,6 +2355,7 @@ private:
     std::filesystem::create_directories(arguments_.smoke);
     Checks run;
     const auto status = [&]() -> const Toon::viewport::AvatarRuntimeStatus& { return avatar_->status(); };
+    const bool mmd = status().physics && !status().vrm_session;
     const auto bones = [&] {
       std::vector<Toon::Matrix4> joints;
       for (const auto& mesh : snapshot_.meshes)
@@ -2410,19 +2422,23 @@ private:
     const bool morphs = morphing != snapshot_.meshes.end();
     if (morphs) {
       const std::string row = "morph-meshes-item-" + std::to_string(morphing->id);
-      const float weight = morphing->morph_weights->front();
+      const auto id = morphing->id;
+      const std::vector<float> weights = *morphing->morph_weights;
       Reveal("sections-header-morphs", -1);
       Click("sections-header-morphs");
       Reveal(row.c_str(), -1);
       Click(row.c_str());
       Reveal("morph-weight", -1);
       Click("morph-weight");
-      SendMessageW(window_, WM_KEYDOWN, weight < 0.5F ? VK_RIGHT : VK_LEFT, 0);
+      SendMessageW(window_, WM_KEYDOWN, weights.front() < 0.5F ? VK_RIGHT : VK_LEFT, 0);
       (void)Drawn(false);
       (void)Drawn(false);
+      // The session's own weights carry the override mark, so look at values.
       Require(!panel_state_.open_error.empty() &&
-                  std::none_of(snapshot_.meshes.begin(), snapshot_.meshes.end(),
-                      [](const Toon::MeshSnapshot& mesh) { return mesh.morph_weights_overridden; }),
+                  std::any_of(snapshot_.meshes.begin(), snapshot_.meshes.end(),
+                      [&](const Toon::MeshSnapshot& mesh) {
+                        return mesh.id == id && mesh.morph_weights && *mesh.morph_weights == weights;
+                      }),
           "an override was not refused while the avatar is live");
       Reveal("sections-header-morphs", 1);
       Click("sections-header-morphs");
@@ -2434,7 +2450,9 @@ private:
     Require(!status().playing && status().resets == resets + 1 && bones() == first,
         "Reset did not return to the first pose, paused");
     Click("avatar-stop");
-    Require(status().stopped && bones() != first, "Stop did not show the stage's own pose");
+    // MMD's paused session stands in the stage's own pose already.
+    Require(status().stopped && (mmd ? bones() == first : bones() != first),
+        "Stop did not show the stage's own pose");
     Compare(run, "live-stopped");
     Click("avatar-play");
     Require(status().playing && !status().stopped, "Play did not start a new session");
@@ -2442,6 +2460,11 @@ private:
     Reveal("avatar-sections-header-avatar-runtime", -1);
     Click("avatar-sections-header-avatar-runtime");
     Require(panel_.bounds("avatar-runtime-status").size.height > 0, "the runtime's section shows nothing");
+    if (mmd) {
+      Reveal("avatar-physics-sections-header-admission", -1);
+      Click("avatar-physics-sections-header-admission");
+      Require(panel_.bounds("avatar-admission").size.height > 0, "the admission section shows nothing");
+    }
 
     // Stages that do not open, or that the runtime refuses, keep the scene
     // and the session playing; one that opens gets a session of its own.

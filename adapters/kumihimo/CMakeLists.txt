@@ -94,8 +94,8 @@ add_custom_command(TARGET toon-kumihimo-host POST_BUILD
     "$<TARGET_FILE_DIR:toon-kumihimo-host>/kumihimo-fonts/JetBrainsMono-OFL.txt"
   VERBATIM)
 
-# The same host playing a live VRM avatar (GPU handoff policy §14), with the
-# native viewport's session code. It reads the shaders the first host put
+# The same host playing a live VRM or MMD avatar (GPU handoff policy §14), with
+# the native viewport's session code. It reads the shaders the first host put
 # beside both.
 if(TOON_KUMIHIMO_VRM)
   find_package(AvatarRuntime ${TOON_AVATAR_SESSION_VERSION} EXACT CONFIG REQUIRED
@@ -105,6 +105,15 @@ if(TOON_KUMIHIMO_VRM)
     toon-hydra2-avatar-binding AvatarRuntime::avatarVrmSession)
   target_compile_definitions(toon-kumihimo-vrm PRIVATE TOON_KUMIHIMO_HAS_AVATAR_RUNTIME=1)
   add_dependencies(toon-kumihimo-vrm toon-kumihimo-host)
+elseif(TOON_KUMIHIMO_MMD)
+  find_package(AvatarRuntime ${TOON_AVATAR_SESSION_VERSION} EXACT CONFIG REQUIRED
+    COMPONENTS mmd_session)
+  toon_add_kumihimo_host(toon-kumihimo-mmd ../viewport/src/mmd_runtime.cpp)
+  target_link_libraries(toon-kumihimo-mmd PRIVATE
+    toon-hydra2-avatar-binding AvatarRuntime::avatarMmdSession)
+  target_compile_definitions(toon-kumihimo-mmd PRIVATE
+    TOON_KUMIHIMO_HAS_AVATAR_RUNTIME=1 TOON_KUMIHIMO_AVATAR_IS_MMD=1)
+  add_dependencies(toon-kumihimo-mmd toon-kumihimo-host)
 endif()
 
 if(TOON_BUILD_TESTS)
@@ -138,30 +147,40 @@ if(TOON_BUILD_TESTS)
         "PATH=path_list_prepend:${TOON_PXR_ROOT}/bin;PATH=path_list_prepend:${TOON_PXR_ROOT}/lib")
   endforeach()
 
-  # The live run needs an avatar, a clip and the VRM plugins, which stay
-  # local (never committed); without them it is not registered.
+  # The live runs need an avatar, a clip and the format's plugins, which stay
+  # local (never committed); without them they are not registered.
+  function(toon_add_kumihimo_live_smokes target stage motion plugins)
+    if(NOT (stage AND motion AND plugins))
+      return()
+    endif()
+    foreach(samples IN ITEMS 4 1)
+      set(live "--shaders|${CMAKE_BINARY_DIR}/backend/vulkan/shaders")
+      string(APPEND live "|--kumihimo-shaders|$<TARGET_FILE_DIR:toon-kumihimo-host>/kumihimo-shaders")
+      string(APPEND live "|--stage|${stage}|--avatar-motion|${motion}")
+      string(APPEND live "|--width|960|--height|540|--samples|${samples}")
+      string(APPEND live "|--smoke|${CMAKE_CURRENT_BINARY_DIR}/live-${samples}x")
+      add_test(NAME ${target}-smoke-${samples}x COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:${target}>" "-DARGUMENTS=${live}"
+        "-DDLLS=$<JOIN:$<TARGET_RUNTIME_DLLS:${target}>,|>"
+        "-DPLUGINS=$<JOIN:${plugins},|>"
+        -P "${PROJECT_SOURCE_DIR}/adapters/hydra2/tests/run_avatar_providers.cmake")
+      set_tests_properties(${target}-smoke-${samples}x PROPERTIES
+        LABELS "gpu;handoff;kumihimo" RESOURCE_LOCK native_window
+        ENVIRONMENT_MODIFICATION
+          "PATH=path_list_prepend:${TOON_PXR_ROOT}/bin;PATH=path_list_prepend:${TOON_PXR_ROOT}/lib")
+    endforeach()
+  endfunction()
   if(TOON_KUMIHIMO_VRM)
     set(TOON_VRM_RUNTIME_TEST_STAGE "" CACHE FILEPATH "Local VRM avatar for resident session checks")
     set(TOON_VRM_RUNTIME_TEST_MOTION "" CACHE FILEPATH "Local VRMA clip for resident session checks")
     set(TOON_VRM_RUNTIME_PLUGINS "" CACHE STRING "VRM schema, imaging and format resources for session checks")
-    if(TOON_VRM_RUNTIME_TEST_STAGE AND TOON_VRM_RUNTIME_TEST_MOTION AND TOON_VRM_RUNTIME_PLUGINS)
-      foreach(samples IN ITEMS 4 1)
-        set(live "--shaders|${CMAKE_BINARY_DIR}/backend/vulkan/shaders")
-        string(APPEND live "|--kumihimo-shaders|$<TARGET_FILE_DIR:toon-kumihimo-host>/kumihimo-shaders")
-        string(APPEND live "|--stage|${TOON_VRM_RUNTIME_TEST_STAGE}")
-        string(APPEND live "|--avatar-motion|${TOON_VRM_RUNTIME_TEST_MOTION}")
-        string(APPEND live "|--width|960|--height|540|--samples|${samples}")
-        string(APPEND live "|--smoke|${CMAKE_CURRENT_BINARY_DIR}/live-${samples}x")
-        add_test(NAME toon-kumihimo-vrm-smoke-${samples}x COMMAND "${CMAKE_COMMAND}"
-          "-DPROGRAM=$<TARGET_FILE:toon-kumihimo-vrm>" "-DARGUMENTS=${live}"
-          "-DDLLS=$<JOIN:$<TARGET_RUNTIME_DLLS:toon-kumihimo-vrm>,|>"
-          "-DPLUGINS=$<JOIN:${TOON_VRM_RUNTIME_PLUGINS},|>"
-          -P "${PROJECT_SOURCE_DIR}/adapters/hydra2/tests/run_avatar_providers.cmake")
-        set_tests_properties(toon-kumihimo-vrm-smoke-${samples}x PROPERTIES
-          LABELS "gpu;handoff;kumihimo" RESOURCE_LOCK native_window
-          ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:${TOON_PXR_ROOT}/bin;PATH=path_list_prepend:${TOON_PXR_ROOT}/lib")
-      endforeach()
-    endif()
+    toon_add_kumihimo_live_smokes(toon-kumihimo-vrm "${TOON_VRM_RUNTIME_TEST_STAGE}"
+      "${TOON_VRM_RUNTIME_TEST_MOTION}" "${TOON_VRM_RUNTIME_PLUGINS}")
+  elseif(TOON_KUMIHIMO_MMD)
+    set(TOON_MMD_RUNTIME_TEST_PMX "" CACHE FILEPATH "MMD model with physics for live checks")
+    set(TOON_MMD_RUNTIME_TEST_VMD "" CACHE FILEPATH "VMD motion for live checks")
+    set(TOON_MMD_RUNTIME_PLUGINS "" CACHE STRING "MMD schema, imaging and file-format plugin directories for live tests")
+    toon_add_kumihimo_live_smokes(toon-kumihimo-mmd "${TOON_MMD_RUNTIME_TEST_PMX}"
+      "${TOON_MMD_RUNTIME_TEST_VMD}" "${TOON_MMD_RUNTIME_PLUGINS}")
   endif()
 endif()

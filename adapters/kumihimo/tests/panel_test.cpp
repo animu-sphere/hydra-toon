@@ -373,6 +373,11 @@ void SceneContract() {
   Require(edits.morphs.size() == 1 && edits.morphs[0].mesh == 7 && edits.morphs[0].weights &&
               (*edits.morphs[0].weights)[0] > 0.25F && (*edits.morphs[0].weights)[1] == 0.5F,
       "the weight Slider must override the chosen weight alone");
+  for (const float beyond : {1.5F, -0.25F}) {
+    scene.meshes[0].morph_weights = std::make_shared<std::vector<float>>(std::vector<float>{beyond, 0.5F});
+    panel.Update(state, size);
+    Require(panel.TakeEdits().empty(), "a weight beyond 0 to 1 must show without an edit");
+  }
   scene.meshes[0].morph_weights = std::make_shared<std::vector<float>>(*edits.morphs[0].weights);
   scene.meshes[0].morph_weights_overridden = true;
   panel.Update(state, size);
@@ -724,6 +729,32 @@ void AvatarContract() {
   panel.Update(state, size);
   Require(!missing("avatar-error") && panel.bounds("avatar-runtime-status").size.height > quiet,
       "the avatar's error and its LookAt must be shown");
+  // The VRM session ticks as physics does, and has nothing to admit.
+  avatar.physics = avatar.vrm_session = true;
+  panel.Update(state, size);
+  Require(missing("avatar-admission"), "a VRM session must show no admission list");
+  avatar.vrm_session = false;
+  panel.Update(state, size);
+  Require(!missing("avatar-admission"), "a physics session must show what was admitted");
+  const float before = panel.bounds("avatar-physics-sections").size.height;
+  avatar.damping_normalizations = {{"/Asset/Joint.damping", 2.0F, 1.0F}};
+  avatar.inert_joints = {"/Asset/Inert"};
+  panel.Update(state, size);
+  Require(panel.bounds("avatar-physics-sections").size.height > before,
+      "normalized damping and inert joints must be listed");
+  // Hundreds of notes keep their tables' height, and still prepare.
+  for (int i = 0; i < 400; ++i) {
+    avatar.inert_joints.push_back("/Asset/physics/joints/joint_" + std::to_string(i));
+    avatar.diagnostics.emplace_back("a note about source data that nothing applies " + std::to_string(i), 1);
+  }
+  panel.Update(state, size);
+  Require(panel.bounds("avatar-notes").size.height <= 240 &&
+              panel.bounds("avatar-admission-notes").size.height <= 240,
+      "long lists must scroll inside their tables");
+  // More characters than Kumihimo's default limit of 4,096.
+  for (int i = 0; i < 1000; ++i) avatar.error += "refused ";
+  panel.Update(state, size);
+  (void)panel.Prepare(1.0F, {1});
 
   state.avatar = nullptr;
   panel.Update(state, size);

@@ -844,8 +844,8 @@ after UI replacement. Wheel input, focus reveal and the scrollbar move one
 Inspector offset; the scrollbar does not page on track clicks.
 
 This remains an opt-in, non-installed GPU handoff host, not a replacement for
-`toon-viewport` or its ImGui controls. A live VRM avatar has
-[its own host](#live-vrm-avatars-in-the-kumihimo-host); live MMD is not ported.
+`toon-viewport` or its ImGui controls. Live [VRM](#live-vrm-avatars-in-the-kumihimo-host) and
+[MMD](#live-mmd-avatars-in-the-kumihimo-host) avatars have hosts of their own.
 Report 129 lists [what is not ported](../reports/renderer/129-2026-12-26-kumihimo-v0110.md#what-is-not-ported)
 and what each item needs; [report 130](../reports/renderer/130-2026-12-26-kumihimo-small-ports.md)
 ports the first group,
@@ -918,6 +918,36 @@ The live smokes, `toon-kumihimo-vrm-smoke-4x` and `-1x`, are registered when
 `TOON_VRM_RUNTIME_PLUGINS` name local inputs.
 [Report 135](../reports/renderer/135-2026-12-26-kumihimo-vrm.md) records them,
 the comparison with the native host and the cost.
+
+### Live MMD avatars in the Kumihimo host
+
+`toon-kumihimo-mmd` plays a live MMD session with physics. Besides its package
+it needs a Jolt SDK built with set options, which a script makes once; it needs
+git, CMake and a C++ compiler. CMake finds both under `build/`
+(`TOON_AVATAR_SESSION_ROOT`, `TOON_JOLT_SDK_ROOT`):
+
+```powershell
+python scripts/pull_avatar_session.py mmd --target cy2026-windows-x86_64-py313-usd --out build/avatar-session
+python scripts/build_jolt_sdk.py --out build/jolt-sdk
+ost build --profile usd --intent kumihimo-mmd --jobs auto
+```
+
+Register the MMD plugins and set PATH as for
+[`toon-viewport-mmd`](#live-mmd-physics-in-the-dedicated-viewport):
+
+```text
+toon-kumihimo-mmd --shaders ... --kumihimo-shaders ... --stage <model.pmx> --avatar-motion <motion.vmd> [--play]
+```
+
+For a composed stage, add `--avatar-model <original.pmx>`; it applies to that
+stage only, not to one opened later. The controls are those of the VRM host.
+The motion holds its last key; it does not loop. The **MMD physics admission**
+section lists the damping the physics normalized and the joints it left inert.
+
+The live smokes, `toon-kumihimo-mmd-smoke-4x` and `-1x`, are registered when
+`TOON_MMD_RUNTIME_TEST_PMX`, `TOON_MMD_RUNTIME_TEST_VMD` and
+`TOON_MMD_RUNTIME_PLUGINS` name local inputs.
+[Report 136](../reports/renderer/136-2026-12-26-kumihimo-mmd.md) records them.
 
 ## Late evaluated input and latency
 
@@ -1094,7 +1124,7 @@ headers it finds with its own and refuses `lookdev`.
 [`avatar-session-pins.json`](../../adapters/viewport/avatar-session-pins.json) pins the published package and its
 owners by digest, and configuration refuses another version. The package needs a
 [deterministic Jolt SDK](https://github.com/animu-sphere/usd-avatar-runtime/blob/main/docs/architecture/MMD_SESSION.md#package-boundary)
-as well, which you build. The importer and renderer core remain physics-free. The host reads the session's
+as well, which `scripts/build_jolt_sdk.py` builds. The importer and renderer core remain physics-free. The host reads the session's
 `DampingNormalizations()` and `InertJoints()` APIs; it does not repair source USD.
 
 Pull the pinned libraries, and add the Jolt SDK to the prefixes:
@@ -1102,7 +1132,8 @@ Pull the pinned libraries, and add the Jolt SDK to the prefixes:
 ```powershell
 $pulled = python scripts/pull_avatar_session.py mmd --target cy2026-windows-x86_64-py313-usd --out build/avatar-session
 $avatar = $pulled.Split(';')[0]
-$prefixes = "$pulled;<jolt-sdk>"
+$jolt = python scripts/build_jolt_sdk.py --out build/jolt-sdk
+$prefixes = "$pulled;$jolt"
 cmake -S . -B build/mmd-viewport -DTOON_ENABLE_HYDRA2=ON -DTOON_ENABLE_VIEWPORT=ON `
   -DTOON_ENABLE_AVATAR_STATE=ON -DTOON_MMD_RUNTIME_VIEWPORT=ON `
   "-DCMAKE_PREFIX_PATH=$prefixes" "-DTOON_AVATAR_RUNTIME_INCLUDE_DIR=$avatar/include"

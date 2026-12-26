@@ -125,6 +125,14 @@ view Workspace {
     input avatar_rows: list<record>
     input avatar_runtime_rows: list<record>
     input avatar_notes: list<record>
+    input avatar_noted: bool
+    input avatar_physics: bool
+    input morph_min: float
+    input morph_max: float
+    binding avatar_admission_open: bool
+    input avatar_admission: string
+    input avatar_admission_notes: list<record>
+    input avatar_admitted: bool
     binding animation_open: bool
     binding time: float
     binding speed: float
@@ -367,8 +375,45 @@ view Workspace {
                                                 Text { key: row.key + "-value"  style: Value  text: row.value }
                                             }
                                         }
-                                        for note in avatar_notes {
-                                            Text { key: note.key  style: Note  text: note.value }
+                                        // A model can have hundreds of notes.
+                                        if avatar_noted {
+                                            Table {
+                                                id: "avatar-notes"
+                                                style: LongDense
+                                                label: "Notes"
+                                                rows: avatar_notes
+                                                row_key: "key"
+                                                virtual_rows: true
+                                                max_height: 240
+                                                TableColumn { key: "value"  label: "Notes" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if avatar_physics {
+                                Accordion {
+                                    id: "avatar-physics-sections"
+                                    style: Sections
+                                    Section {
+                                        key: "admission"
+                                        label: "MMD physics admission"
+                                        expanded: bind(avatar_admission_open)
+                                        Column {
+                                            style: Section
+                                            Text { id: "avatar-admission"  style: Note  text: avatar_admission }
+                                            if avatar_admitted {
+                                                Table {
+                                                    id: "avatar-admission-notes"
+                                                    style: LongDense
+                                                    label: "Changed or left out"
+                                                    rows: avatar_admission_notes
+                                                    row_key: "key"
+                                                    virtual_rows: true
+                                                    max_height: 240
+                                                    TableColumn { key: "value"  label: "Changed or left out" }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -564,7 +609,7 @@ view Workspace {
                                     if morph_selected {
                                         Text { id: "morph-status"  style: Value  text: morph_status }
                                         Button { id: "morph-release"  style: Button  label: "Release override"  on activate: toon.morph_release }
-                                        Slider { id: "morph-weight"  style: Setting  label: morph_weight_label  value: bind(morph_weight)  min: 0  max: 1  step: 0.01  continuous: true }
+                                        Slider { id: "morph-weight"  style: Setting  label: morph_weight_label  value: bind(morph_weight)  min: morph_min  max: morph_max  step: 0.01  continuous: true }
                                         Table {
                                             id: "morph-weights"
                                             style: LongCounts
