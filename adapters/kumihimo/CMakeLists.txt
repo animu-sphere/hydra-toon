@@ -27,6 +27,7 @@ add_library(toon-kumihimo-panel STATIC
   src/panel.cpp
   src/text.cpp
   src/compare.cpp
+  ../viewport/src/telemetry.cpp
   "${embedded_views}")
 toon_configure_warnings(toon-kumihimo-panel)
 target_include_directories(toon-kumihimo-panel PUBLIC src "${PROJECT_SOURCE_DIR}/adapters/viewport/src"
@@ -37,26 +38,31 @@ target_compile_features(toon-kumihimo-panel PUBLIC cxx_std_20)
 target_compile_definitions(toon-kumihimo-panel PUBLIC NOMINMAX)
 kumihimo_add_documents(toon-kumihimo-panel ROOT views FILES views/workspace.kumihimo)
 
-add_executable(toon-kumihimo-host
-  src/main.cpp
-  src/checkerboard.cpp
-  ../viewport/src/camera.cpp
-  ../viewport/src/hydra_scene.cpp
-  ../viewport/src/playback.cpp
-  ../viewport/src/scene_counts.cpp
-  ../viewport/src/skeleton_debug.cpp
-  ../viewport/src/telemetry.cpp)
-toon_configure_warnings(toon-kumihimo-host)
-target_include_directories(toon-kumihimo-host PRIVATE
-  "${PROJECT_SOURCE_DIR}/adapters/hydra2/tests"
-  "${PROJECT_SOURCE_DIR}/adapters/viewport/src"
-  "${PROJECT_SOURCE_DIR}/validation")
-target_link_libraries(toon-kumihimo-host PRIVATE
-  toon-kumihimo-panel toon-hydra2-runtime usdImaging usdSkel usdGeom usd Toon::RenderExtraction
-  Toon::Vulkan Vulkan::Vulkan kumihimo::vulkan ole32)
-target_compile_features(toon-kumihimo-host PRIVATE cxx_std_20)
-target_compile_definitions(toon-kumihimo-host PRIVATE NOMINMAX
-  _SILENCE_CXX20_OLD_SHARED_PTR_ATOMIC_SUPPORT_DEPRECATION_WARNING)
+# A host over the panel; further sources and libraries give it a live avatar.
+function(toon_add_kumihimo_host target)
+  add_executable(${target}
+    src/main.cpp
+    src/checkerboard.cpp
+    ../viewport/src/camera.cpp
+    ../viewport/src/hydra_scene.cpp
+    ../viewport/src/playback.cpp
+    ../viewport/src/scene_counts.cpp
+    ../viewport/src/skeleton_debug.cpp
+    ${ARGN})
+  toon_configure_warnings(${target})
+  target_include_directories(${target} PRIVATE
+    "${PROJECT_SOURCE_DIR}/adapters/hydra2/tests"
+    "${PROJECT_SOURCE_DIR}/adapters/viewport/src"
+    "${PROJECT_SOURCE_DIR}/validation")
+  target_link_libraries(${target} PRIVATE
+    toon-kumihimo-panel toon-hydra2-runtime usdImaging usdSkel usdGeom usd Toon::RenderExtraction
+    Toon::Vulkan Vulkan::Vulkan kumihimo::vulkan ole32)
+  target_compile_features(${target} PRIVATE cxx_std_20)
+  target_compile_definitions(${target} PRIVATE NOMINMAX
+    TOON_KUMIHIMO_HOST_NAME="${target}"
+    _SILENCE_CXX20_OLD_SHARED_PTR_ATOMIC_SUPPORT_DEPRECATION_WARNING)
+endfunction()
+toon_add_kumihimo_host(toon-kumihimo-host)
 # The checkerboard behind the scene pane, which the host draws itself.
 include(ToonShaders)
 toon_add_shader_library(toon-kumihimo-host-shaders present/checkerboard.slang)
@@ -88,6 +94,19 @@ add_custom_command(TARGET toon-kumihimo-host POST_BUILD
     "$<TARGET_FILE_DIR:toon-kumihimo-host>/kumihimo-fonts/JetBrainsMono-OFL.txt"
   VERBATIM)
 
+# The same host playing a live VRM avatar (GPU handoff policy §14), with the
+# native viewport's session code. It reads the shaders the first host put
+# beside both.
+if(TOON_KUMIHIMO_VRM)
+  find_package(AvatarRuntime ${TOON_AVATAR_SESSION_VERSION} EXACT CONFIG REQUIRED
+    COMPONENTS vrm_session)
+  toon_add_kumihimo_host(toon-kumihimo-vrm ../viewport/src/vrm_runtime.cpp)
+  target_link_libraries(toon-kumihimo-vrm PRIVATE
+    toon-hydra2-avatar-binding AvatarRuntime::avatarVrmSession)
+  target_compile_definitions(toon-kumihimo-vrm PRIVATE TOON_KUMIHIMO_HAS_AVATAR_RUNTIME=1)
+  add_dependencies(toon-kumihimo-vrm toon-kumihimo-host)
+endif()
+
 if(TOON_BUILD_TESTS)
   toon_openusd_root(TOON_PXR_ROOT)
   add_executable(toon-kumihimo-panel-test tests/panel_test.cpp)
@@ -118,4 +137,31 @@ if(TOON_BUILD_TESTS)
       ENVIRONMENT_MODIFICATION
         "PATH=path_list_prepend:${TOON_PXR_ROOT}/bin;PATH=path_list_prepend:${TOON_PXR_ROOT}/lib")
   endforeach()
+
+  # The live run needs an avatar, a clip and the VRM plugins, which stay
+  # local (never committed); without them it is not registered.
+  if(TOON_KUMIHIMO_VRM)
+    set(TOON_VRM_RUNTIME_TEST_STAGE "" CACHE FILEPATH "Local VRM avatar for resident session checks")
+    set(TOON_VRM_RUNTIME_TEST_MOTION "" CACHE FILEPATH "Local VRMA clip for resident session checks")
+    set(TOON_VRM_RUNTIME_PLUGINS "" CACHE STRING "VRM schema, imaging and format resources for session checks")
+    if(TOON_VRM_RUNTIME_TEST_STAGE AND TOON_VRM_RUNTIME_TEST_MOTION AND TOON_VRM_RUNTIME_PLUGINS)
+      foreach(samples IN ITEMS 4 1)
+        set(live "--shaders|${CMAKE_BINARY_DIR}/backend/vulkan/shaders")
+        string(APPEND live "|--kumihimo-shaders|$<TARGET_FILE_DIR:toon-kumihimo-host>/kumihimo-shaders")
+        string(APPEND live "|--stage|${TOON_VRM_RUNTIME_TEST_STAGE}")
+        string(APPEND live "|--avatar-motion|${TOON_VRM_RUNTIME_TEST_MOTION}")
+        string(APPEND live "|--width|960|--height|540|--samples|${samples}")
+        string(APPEND live "|--smoke|${CMAKE_CURRENT_BINARY_DIR}/live-${samples}x")
+        add_test(NAME toon-kumihimo-vrm-smoke-${samples}x COMMAND "${CMAKE_COMMAND}"
+          "-DPROGRAM=$<TARGET_FILE:toon-kumihimo-vrm>" "-DARGUMENTS=${live}"
+          "-DDLLS=$<JOIN:$<TARGET_RUNTIME_DLLS:toon-kumihimo-vrm>,|>"
+          "-DPLUGINS=$<JOIN:${TOON_VRM_RUNTIME_PLUGINS},|>"
+          -P "${PROJECT_SOURCE_DIR}/adapters/hydra2/tests/run_avatar_providers.cmake")
+        set_tests_properties(toon-kumihimo-vrm-smoke-${samples}x PROPERTIES
+          LABELS "gpu;handoff;kumihimo" RESOURCE_LOCK native_window
+          ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:${TOON_PXR_ROOT}/bin;PATH=path_list_prepend:${TOON_PXR_ROOT}/lib")
+      endforeach()
+    endif()
+  endif()
 endif()

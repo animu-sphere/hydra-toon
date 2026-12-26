@@ -844,8 +844,9 @@ after UI replacement. Wheel input, focus reveal and the scrollbar move one
 Inspector offset; the scrollbar does not page on track clicks.
 
 This remains an opt-in, non-installed GPU handoff host, not a replacement for
-`toon-viewport` or its ImGui controls. It does not have the avatar-runtime
-section. Report 129 lists [what is not ported](../reports/renderer/129-2026-12-26-kumihimo-v0110.md#what-is-not-ported)
+`toon-viewport` or its ImGui controls. A live VRM avatar has
+[its own host](#live-vrm-avatars-in-the-kumihimo-host); live MMD is not ported.
+Report 129 lists [what is not ported](../reports/renderer/129-2026-12-26-kumihimo-v0110.md#what-is-not-ported)
 and what each item needs; [report 130](../reports/renderer/130-2026-12-26-kumihimo-small-ports.md)
 ports the first group,
 [report 131](../reports/renderer/131-2026-12-26-offscreen-pass-statistics.md)
@@ -856,8 +857,7 @@ the checkerboard and the keys, and
 the shadow view pictures. The letter and digit keys are ignored with
 Ctrl held and while a text field has the focus. Morphs and Materials edit one chosen entry at a time. Each frame's Inspector update grows with the sections open (about 0.5 ms
 all closed, 1.6 ms all open; report 129). Space switches the path here rather than
-playing. Scene editing, avatar runtime playback and localization are not part
-of this UI slice.
+playing. Scene editing and localization are not part of this UI slice.
 
 `--smoke <dir>` instead runs a scripted check under validation, comparing
 the presented scene region outside the toolbar with the CPU composite of its
@@ -886,6 +886,38 @@ checks; [report 127](../reports/renderer/127-2026-12-22-kumihimo-v090.md) the
 scene binding, the palette and the Animation section;
 [report 126](../reports/renderer/126-2026-12-13-kumihimo-v080.md) the fonts and
 the other sections.
+
+### Live VRM avatars in the Kumihimo host
+
+`toon-kumihimo-vrm` is the same host with a live VRM session (policy §14). Pull
+the pinned session package once, then build the intent on the `usd` runtime;
+CMake finds the package under `build/avatar-session` (`TOON_AVATAR_SESSION_ROOT`):
+
+```powershell
+python scripts/pull_avatar_session.py vrm --target cy2026-windows-x86_64-py313-usd --out build/avatar-session
+ost build --profile usd --intent kumihimo-vrm --jobs auto
+```
+
+Register the VRM plugins and set PATH as for
+[`toon-viewport-vrm`](#live-vrm-motion-and-springs-in-the-dedicated-viewport),
+then add the motion to the host's arguments:
+
+```text
+toon-kumihimo-vrm --shaders ... --kumihimo-shaders ... --stage <avatar.vrm> --avatar-motion <clip.vrma> [--play]
+```
+
+`--loop on|off`, `--secondary-motion on|off` and `--vrm-face` mean what they do
+there. Without `--avatar-motion` it is the ordinary host. The **Live avatar**
+section has Play / Pause, Reset and Stop; Space still switches the
+presentation path. While a session exists, the stage's own transport is not
+shown, and morph and material overrides are refused. A stage opened later
+plays the same clip; one the runtime refuses leaves the shown avatar playing.
+
+The live smokes, `toon-kumihimo-vrm-smoke-4x` and `-1x`, are registered when
+`TOON_VRM_RUNTIME_TEST_STAGE`, `TOON_VRM_RUNTIME_TEST_MOTION` and
+`TOON_VRM_RUNTIME_PLUGINS` name local inputs.
+[Report 135](../reports/renderer/135-2026-12-26-kumihimo-vrm.md) records them,
+the comparison with the native host and the cost.
 
 ## Late evaluated input and latency
 

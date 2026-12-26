@@ -26,11 +26,6 @@ cache = { TOON_ENABLE_HYDRA2 = { type = "BOOL", value = true }, TOON_ENABLE_VIEW
 [build.intents.webgpu]
 cache = { TOON_ENABLE_WEBGPU = { type = "BOOL", value = true }, TOON_ENABLE_VIEWPORT = { type = "BOOL", value = true } }
 
-# The WebGPU viewport with the Hydra adapter, so `toon-viewport --backend
-# webgpu --usd <stage>` draws a USD stage through Dawn beside the Vulkan
-# session from the same tree: WebGPU stage 4's parity scenes and timings
-# (docs/design/WEBGPU_POLICY.md §9). Needs `--profile lookdev`; the `webgpu`
-# intent stays OpenUSD-free.
 # The Kumihimo host (docs/design/GPU_HANDOFF_POLICY.md §9): an avatar through
 # the GPU handoff and Kumihimo UI in one window, `toon-kumihimo-host`, and its
 # smoke CTest. Fetches a pinned Kumihimo; needs `--profile lookdev`. Nothing
@@ -38,5 +33,17 @@ cache = { TOON_ENABLE_WEBGPU = { type = "BOOL", value = true }, TOON_ENABLE_VIEW
 [build.intents.kumihimo-usd]
 cache = { TOON_ENABLE_HYDRA2 = { type = "BOOL", value = true }, TOON_ENABLE_KUMIHIMO = { type = "BOOL", value = true } }
 
+# The Kumihimo host of live VRM avatars (docs/design/GPU_HANDOFF_POLICY.md
+# §14), `toon-kumihimo-vrm`, beside `toon-kumihimo-host`. Needs
+# `--profile usd`, which its session package is built for, and that package:
+# `python scripts/pull_avatar_session.py vrm --target cy2026-windows-x86_64-py313-usd --out build/avatar-session`.
+[build.intents.kumihimo-vrm]
+cache = { TOON_ENABLE_HYDRA2 = { type = "BOOL", value = true }, TOON_ENABLE_KUMIHIMO = { type = "BOOL", value = true }, TOON_ENABLE_AVATAR_STATE = { type = "BOOL", value = true }, TOON_KUMIHIMO_VRM = { type = "BOOL", value = true } }
+
+# The WebGPU viewport with the Hydra adapter, so `toon-viewport --backend
+# webgpu --usd <stage>` draws a USD stage through Dawn beside the Vulkan
+# session from the same tree: WebGPU stage 4's parity scenes and timings
+# (docs/design/WEBGPU_POLICY.md §9). Needs `--profile lookdev`; the `webgpu`
+# intent stays OpenUSD-free.
 [build.intents.webgpu-usd]
 cache = { TOON_ENABLE_HYDRA2 = { type = "BOOL", value = true }, TOON_ENABLE_VIEWPORT = { type = "BOOL", value = true }, TOON_ENABLE_WEBGPU = { type = "BOOL", value = true } }

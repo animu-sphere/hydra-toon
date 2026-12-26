@@ -5,6 +5,7 @@
 // input; the panel supplies their states, measurements and commands.
 #pragma once
 
+#include "avatar_runtime.hpp"
 #include "scene_counts.hpp"
 #include "skeleton_debug.hpp"
 #include "telemetry.hpp"
@@ -113,6 +114,9 @@ struct PanelState {
   // The stage's skeletons at the shown time, which the host reads only while
   // wants_skeletons(); null otherwise.
   const std::vector<Toon::viewport::SkeletonDebug>* skeletons = nullptr;
+  // The live avatar's session, which then owns the motion instead of the
+  // stage's time codes; null in a host or for a stage without one.
+  const Toon::viewport::AvatarRuntimeStatus* avatar = nullptr;
 };
 
 // What the Skeleton section asks the host to draw over the scene: bones and
@@ -177,6 +181,10 @@ enum class PanelAction { SwitchPath,
   StepForward,
   // The time code Slider moved: seek to seek_time().
   Seek,
+  // The live avatar's session.
+  ToggleAvatar,
+  ResetAvatar,
+  StopAvatar,
   // Open File: the host shows its file dialog.
   OpenFile };
 
@@ -303,6 +311,8 @@ private:
   std::optional<std::string> skeleton_;
   std::vector<std::string> joint_names_;
   SceneEdits edits_;
+  // Brings the live avatar's sections in line with `avatar`.
+  void AvatarRecords(const Toon::viewport::AvatarRuntimeStatus* avatar, kumihimo::authoring::Change& change);
   // Brings the Skeleton section in line with `skeletons`.
   void SkeletonRecords(const std::vector<Toon::viewport::SkeletonDebug>* skeletons,
       kumihimo::authoring::Change& change);
