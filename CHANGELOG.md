@@ -13,9 +13,10 @@ version has a record in [docs/releases/](docs/releases/README.md).
 - The Vulkan GPU handoff can carry a small picture of each shared shadow
   view in the product's slot (GPU handoff policy §13):
   `HandoffRenderer::SetShadowPreviews`, off by default, and
-  `HandoffImage::shadow_previews`. The shadow map itself stays internal. No
-  host shows the pictures yet. Code that uses the handoff or statistics
-  headers must be rebuilt. Renderer report 133 records the checks.
+  `HandoffImage::shadow_previews`. The shadow map itself stays internal.
+  `toon-kumihimo-host` shows the pictures in its Shadow views section on the
+  GPU handoff path. Code that uses the handoff or statistics headers must be
+  rebuilt. Renderer reports 133 and 134 record the checks and the cost.
 
 - `toon-kumihimo-host` draws a checkerboard background with an alternate
   colour and a cell size, and takes `toon-viewport`'s keys: O hides the UI, P

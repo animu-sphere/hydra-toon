@@ -360,6 +360,8 @@ struct Panel::Names {
         summary(r.state<std::string>("summary", "")),
         frame_rows(r.state<std::vector<ui::ViewRecord>>("frame_rows", {})),
         shadow_rows(r.state<std::vector<ui::ViewRecord>>("shadow_rows", {})),
+        shadow_tiles(r.state<std::vector<ui::ViewRecord>>("shadow_tiles", {})),
+        shadow_note(r.state<std::string>("shadow_note", "")),
         draw_rows(r.state<std::vector<ui::ViewRecord>>("draw_rows", {})),
         upload_rows(r.state<std::vector<ui::ViewRecord>>("upload_rows", {})),
         session_rows(r.state<std::vector<ui::ViewRecord>>("session_rows", {})),
@@ -465,7 +467,9 @@ struct Panel::Names {
   kumihimo::Signal<std::string> scene, open_error, capture;
   kumihimo::Signal<bool> ui_hidden;
   kumihimo::Signal<std::string> device, mode, path, summary;
-  kumihimo::Signal<std::vector<ui::ViewRecord>> frame_rows, shadow_rows, draw_rows, upload_rows,
+  kumihimo::Signal<std::vector<ui::ViewRecord>> frame_rows, shadow_rows, shadow_tiles;
+  kumihimo::Signal<std::string> shadow_note;
+  kumihimo::Signal<std::vector<ui::ViewRecord>> draw_rows, upload_rows,
       session_rows;
   kumihimo::Signal<std::vector<ui::PlotSeries>> frame_series;
   kumihimo::Signal<float> min_inspector, min_scene, handle;
@@ -661,6 +665,17 @@ void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
         Stat("texels", "Texels", Format("%u x %u, %u layers", state.shadow_resolution,
                                      state.shadow_resolution, state.shadow_layers)),
         Stat("memory", "Memory", Format("%.1f MiB", static_cast<double>(state.shadow_memory_bytes) / 1048576.0))});
+    std::vector<ui::ViewRecord> tiles;
+    for (std::size_t view = 0; view < state.shadow_tiles.size(); ++view) {
+      const auto& shown = state.shadow_tiles[view];
+      tiles.push_back({{"key", std::to_string(view)},
+          {"label", Format("View %zu, %s", view + 1,
+                        shown.light == 0 ? "camera key"
+                        : shown.perspective ? "spot light" : "directional light")}});
+    }
+    change.set(n.shadow_tiles, std::move(tiles));
+    change.set(n.shadow_note, std::string(!state.handoff && state.shadow_views > 0
+        ? "The views' images need the GPU handoff" : ""));
     change.set(n.draw_rows, std::vector<ui::ViewRecord>{
         Stat("meshes", "Meshes", std::to_string(state.meshes)),
         Stat("parts", "Mesh parts", std::to_string(state.counts.draws)),
@@ -1106,8 +1121,16 @@ std::optional<kumihimo::ExternalTextureRequest> Panel::SceneRequest(float scale)
   return std::nullopt;
 }
 
-void Panel::BindScene(kumihimo::ExternalTexture scene) {
-  Take(runtime_->bind_external_textures({std::move(scene)}), "scene binding rejected");
+bool Panel::wants_shadow_previews() const {
+  return names_->shadows_open.read() && !hidden();
+}
+
+std::string Panel::ShadowSlot(std::size_t view) {
+  return "shadow-view-" + std::to_string(view);
+}
+
+void Panel::BindTextures(std::vector<kumihimo::ExternalTexture> textures) {
+  Take(runtime_->bind_external_textures(std::move(textures)), "texture bindings rejected");
 }
 
 const kumihimo::UiDrawList& Panel::paint() const {

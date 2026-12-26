@@ -567,7 +567,7 @@ void SkeletonContract() {
   dot.rect = {*centre, {4, 4}};
   dot.color = {1, 0, 1, 1};
   scene.overlay.commands = {dot};
-  open.BindScene(scene);
+  open.BindTextures({scene});
   open.Update(state, size);
   const auto frame = open.Prepare(1.0F, ImageHandle{1000});
   const auto& commands = frame.draw_list.commands;
@@ -581,6 +581,58 @@ void SkeletonContract() {
     }
   }
   Require(image < over && over < toolbar, "the overlay must paint over the scene image and under the toolbar");
+}
+
+// Shadow views: one labelled square per tile, each showing its quarter of the
+// one image, asked for only while the section is on show.
+void ShadowContract() {
+  using namespace kumihimo;
+  toon_kumihimo::Panel closed(4, {}, toon_kumihimo::Sections::closed);
+  Require(!closed.wants_shadow_previews(), "a closed section must ask for no previews");
+  toon_kumihimo::Panel panel(4, {}, toon_kumihimo::Sections::open);
+  toon_kumihimo::PanelState state;
+  state.handoff = true;
+  state.shadow_views = 4;
+  const Size size{1024, 4000};
+  const auto missing = [&](const std::string& id) {
+    try {
+      (void)panel.bounds(id.c_str());
+      return false;
+    } catch (const std::runtime_error&) {
+      return true;
+    }
+  };
+  panel.Update(state, size);
+  Require(panel.wants_shadow_previews() && missing("shadow-view-0") && missing("shadow-note"),
+      "without previews there are no tiles");
+  state.shadow_tiles = {{0, false, 1, 0}, {5, false, 1, 0}, {6, true, 1, 0.1}, {7, true, 1, 0.1}};
+  panel.Update(state, size);
+  std::vector<ExternalTexture> textures;
+  for (std::size_t view = 0; view < 4; ++view) {
+    const auto box = panel.bounds(toon_kumihimo::Panel::ShadowSlot(view).c_str());
+    Require(box.size.width == 180 && box.size.height == 180, "a tile must be square");
+    textures.push_back({toon_kumihimo::Panel::ShadowSlot(view), ImageHandle{90}, {512, 512},
+        {{static_cast<float>(view % 2) / 2, static_cast<float>(view / 2) / 2}, {0.5F, 0.5F}}, {}});
+  }
+  panel.BindTextures(textures);
+  std::size_t drawn = 0;
+  for (const auto& command : panel.paint().commands) {
+    const auto* image = std::get_if<DrawImage>(&command);
+    if (!image || image->image != ImageHandle{90}) continue;
+    Require(drawn < 4 && image->source == textures[drawn].source &&
+                image->rect == panel.bounds(textures[drawn].name.c_str()),
+        "a tile must show its own quarter in its own square");
+    ++drawn;
+  }
+  Require(drawn == 4, "every tile must be painted");
+  panel.SetHidden(true);
+  Require(!panel.wants_shadow_previews(), "a hidden Inspector must ask for no previews");
+  panel.SetHidden(false);
+  // The readback path has no previews, and says so.
+  state.handoff = false;
+  state.shadow_tiles.clear();
+  panel.Update(state, size);
+  Require(missing("shadow-view-0") && !missing("shadow-note"), "the readback path must say it has no images");
 }
 
 // Timing: the tables follow the host's summaries only when their revision
@@ -627,6 +679,7 @@ int main() {
     EditingContract();
     SceneContract();
     SkeletonContract();
+    ShadowContract();
     TimingContract();
     CompositeContract();
     VisibilityContract();

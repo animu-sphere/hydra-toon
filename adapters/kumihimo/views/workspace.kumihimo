@@ -59,6 +59,8 @@ view Workspace {
     input summary: string
     input frame_rows: list<record>
     input shadow_rows: list<record>
+    input shadow_tiles: list<record>
+    input shadow_note: string
     input draw_rows: list<record>
     input upload_rows: list<record>
     input session_rows: list<record>
@@ -375,6 +377,22 @@ view Workspace {
                                     Slider { id: "normal-bias"  style: Setting  label: "Normal bias (texels)"  value: bind(normal_bias)  min: 0  max: 8  step: 0.25 }
                                     Slider { id: "filter-radius"  style: Setting  label: "Filter radius (texels)"  value: bind(filter_radius)  min: 0  max: 4  step: 0.25 }
                                     Button { id: "reset-shadows"  style: Button  label: "Reset shadow settings"  on activate: toon.reset_shadows }
+                                    // Each view's depth, black nearest its light, as the last frame drew it.
+                                    Row {
+                                        flex_wrap: wrap
+                                        gap: 8
+                                        for tile in shadow_tiles {
+                                            Column {
+                                                key: tile.key
+                                                gap: 4
+                                                ExternalTextureView { id: "shadow-view-" + tile.key  label: tile.label  texture: "shadow-view-" + tile.key  width: 180  height: 180 }
+                                                Text { style: Attribute  text: tile.label }
+                                            }
+                                        }
+                                    }
+                                    if shadow_note != "" {
+                                        Text { id: "shadow-note"  style: Note  text: shadow_note }
+                                    }
                                 }
                             }
                             Section {

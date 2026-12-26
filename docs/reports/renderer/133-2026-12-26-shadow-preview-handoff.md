@@ -3,6 +3,9 @@
 Date: 2026-12-26. Windows x86_64, MSVC, Release; NVIDIA RTX A5000, with
 validation and synchronization validation on the host's instance.
 
+> Stage 2, the Kumihimo host's images and the measured cost, is
+> [report 134](134-2026-12-26-kumihimo-shadow-views.md).
+
 ## Scope
 
 Stage 1 of
