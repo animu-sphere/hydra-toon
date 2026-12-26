@@ -115,6 +115,23 @@ style Dense {
     part cell { padding: 3 }
 }
 
+// The same two for tables that scroll their own rows: the header stays in
+// view over them.
+style LongCounts {
+    font: mono
+    part header_label { font: ui }
+    part header_row { position: sticky  top: 0  z_index: 1  background: token(surface) }
+}
+
+style LongDense {
+    font: mono
+    font_size: 11
+    part header_label { font: ui  font_size: 11 }
+    part header { padding: 3 }
+    part cell { padding: 3 }
+    part header_row { position: sticky  top: 0  z_index: 1  background: token(surface) }
+}
+
 style Toolbar {
     margin: 8
     padding: 4

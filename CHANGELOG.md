@@ -131,6 +131,14 @@ version has a record in [docs/releases/](docs/releases/README.md).
 
 ### Added
 
+- `OffscreenStatistics::draws` counts the scene pass's draw calls by part, its
+  triangles and its pipeline binds, on both backends, and
+  `OffscreenStatistics::gpu` divides `gpu_frame_ms` into uploads, shadow, the
+  wait for a handoff slot's consumers, the scene pass with its parts, and copy,
+  on Vulkan. `toon-kumihimo-host` shows both in its Draws and Timing sections,
+  and its long joint and weight tables keep their headers in view. Renderer
+  report 131 records the checks.
+
 - Opt-in generated direct-PMX combined pose, vertex morph, primary UV, physics
   feedback and canonical material comparison against USD/Hydra, including
   1x/4x Vulkan pixels, reset replay and independent output omission controls.

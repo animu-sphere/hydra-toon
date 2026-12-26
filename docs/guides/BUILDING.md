@@ -780,9 +780,12 @@ sections:
 - **Frame**: the frame-interval plot and frame timing.
 - **Timing**: the CPU, GPU and Latency tables of `toon-viewport` (mean, p95,
   max and standard deviation over the last 1024 frames, refreshed every
-  0.25 s) for the host's stages.
-- **Draws** (mesh parts and materials by shading model, among others),
-  **Uploads** (last frame and session per kind) and **Session** counters.
+  0.25 s) for the host's stages. The GPU table divides the scene frame as the
+  native one does; its slot wait is for this window to finish reading the
+  image drawn into, and its work row leaves that wait out.
+- **Draws** (mesh parts and materials by shading model, draw calls by part of
+  the scene pass and triangles, among others), **Uploads** (last frame and
+  session per kind) and **Session** counters.
 
 The settings apply to the next frame's `DrawList`. A different MSAA count
 recreates the scene renderer at that count. A new time code syncs Hydra once
@@ -837,8 +840,9 @@ This remains an opt-in, non-installed GPU handoff host, not a replacement for
 `toon-viewport` or its ImGui controls. It does not have the avatar-runtime
 section or the shadow-view previews. Report 129 lists [what is not ported](../reports/renderer/129-2026-12-26-kumihimo-v0110.md#what-is-not-ported)
 and what each item needs; [report 130](../reports/renderer/130-2026-12-26-kumihimo-small-ports.md)
-ports the first group. Morphs and Materials edit one chosen entry at a
-time. Each frame's Inspector update grows with the sections open (about 0.5 ms
+ports the first group and
+[report 131](../reports/renderer/131-2026-12-26-offscreen-pass-statistics.md)
+the statistics by pass. Morphs and Materials edit one chosen entry at a time. Each frame's Inspector update grows with the sections open (about 0.5 ms
 all closed, 1.6 ms all open; report 129). Space switches the path here rather than
 playing. Scene editing, avatar runtime playback and localization are not part
 of this UI slice.

@@ -125,8 +125,22 @@ constexpr std::uint64_t kFrameTimeoutNs = 10'000'000'000ULL;
 // (GPU handoff policy §8).
 constexpr VkMemoryPropertyFlags kReadbackMemory =
     VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-// A frame's first and last command each write a timestamp.
-constexpr std::uint32_t kTimestampCount = 2;
+// The timestamps a frame writes, in the order it writes them; each part of
+// OffscreenGpuTimes lies between two neighbours.
+enum Timestamp : std::uint32_t {
+  kFrameStart,
+  kUploadsEnd,
+  kShadowEnd,
+  kTargetReady,
+  // MeshCache::Record writes this one and the two after it.
+  kUnlitEnd,
+  kOutlineEnd,
+  kOpaqueEnd,
+  kTransparentEnd,
+  kResolveEnd,
+  kFrameEnd,
+  kTimestampCount,
+};
 
 std::optional<std::uint32_t> FindGraphicsQueue(VkPhysicalDevice device) {
   std::uint32_t count = 0;
@@ -215,7 +229,7 @@ private:
   // Waits on the CPU until frame `value` has completed.
   bool WaitFor(std::uint64_t value, std::string& error);
   bool WaitForCompletion(std::string& error) { return WaitFor(submitted_, error); }
-  void WriteTimestamp(std::uint32_t index);
+  void WriteTimestamp(Timestamp timestamp);
   void ReadTimestamps();
   void Destroy();
 
@@ -682,9 +696,11 @@ bool VulkanOffscreenRenderer::Record(const DrawList& draws, VkImage color,
   if (timestamps_ != VK_NULL_HANDLE) {
     vkCmdResetQueryPool(command_, timestamps_, 0, kTimestampCount);
   }
-  WriteTimestamp(0);
+  WriteTimestamp(kFrameStart);
   textures_.RecordUploads(command_);
+  WriteTimestamp(kUploadsEnd);
   shadow_.Record(command_, pipelines_, materials_, meshes_, draws);
+  WriteTimestamp(kShadowEnd);
   statistics_.shadow_draws = shadow_.mmd_draws();
   statistics_.shadow_caster_draws = shadow_.caster_draws();
   statistics_.shadow_views =
@@ -747,6 +763,8 @@ bool VulkanOffscreenRenderer::Record(const DrawList& draws, VkImage color,
   dependency.imageMemoryBarrierCount = multisampled ? 4U : 2U;
   dependency.pImageMemoryBarriers = to_attachment;
   vkCmdPipelineBarrier2(command_, &dependency);
+  // After the transition, which waits for the slot's consumers.
+  WriteTimestamp(kTargetReady);
 
   SceneAttachments attachments{color_view, depth_.view};
   if (multisampled) {
@@ -755,9 +773,15 @@ bool VulkanOffscreenRenderer::Record(const DrawList& draws, VkImage color,
   }
   BeginSceneRendering(command_, attachments, {width_, height_}, background_);
   vulkan_internal::SceneRecord record;
+  record.timestamps = timestamps_;
+  record.first_query = kUnlitEnd;
   meshes_.Record(command_, pipelines_, materials_, draws, {width_, height_}, &record);
+  WriteTimestamp(kTransparentEnd);
   statistics_.outline_draws = record.hulls;
+  statistics_.draws = {record.unlit, record.outline, record.opaque,
+      record.transparent, record.triangles, record.pipeline_binds};
   vkCmdEndRendering(command_);
+  WriteTimestamp(kResolveEnd);
 
   VkBufferImageCopy copy{};
   copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -827,7 +851,7 @@ bool VulkanOffscreenRenderer::Record(const DrawList& draws, VkImage color,
     host_dependency.pMemoryBarriers = &to_host;
     vkCmdPipelineBarrier2(command_, &host_dependency);
   }
-  WriteTimestamp(1);
+  WriteTimestamp(kFrameEnd);
   return VulkanOk(vkEndCommandBuffer(command_), "vkEndCommandBuffer", error);
 }
 
@@ -938,15 +962,15 @@ bool VulkanOffscreenRenderer::WaitFor(std::uint64_t value, std::string& error) {
   return true;
 }
 
-void VulkanOffscreenRenderer::WriteTimestamp(std::uint32_t index) {
+void VulkanOffscreenRenderer::WriteTimestamp(Timestamp timestamp) {
   if (timestamps_ != VK_NULL_HANDLE) {
     vkCmdWriteTimestamp2(command_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-        timestamps_, index);
+        timestamps_, timestamp);
   }
 }
 
 void VulkanOffscreenRenderer::ReadTimestamps() {
-  // The timed frame has completed, so both timestamps are available.
+  // The timed frame has completed, so every timestamp it wrote is available.
   std::uint64_t ticks[kTimestampCount] = {};
   const std::uint64_t frame = timed_frame_;
   timed_frame_ = 0;
@@ -955,10 +979,23 @@ void VulkanOffscreenRenderer::ReadTimestamps() {
           VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
     return;
   }
-  const std::uint64_t elapsed = (ticks[1] - ticks[0]) & timestamp_mask_;
+  const auto between = [&](Timestamp from, Timestamp to) {
+    const std::uint64_t elapsed = (ticks[to] - ticks[from]) & timestamp_mask_;
+    return static_cast<double>(elapsed) * timestamp_period_ * 1e-6;
+  };
   statistics_.gpu_frame = frame;
-  statistics_.gpu_frame_ms =
-      static_cast<double>(elapsed) * timestamp_period_ * 1e-6;
+  statistics_.gpu_frame_ms = between(kFrameStart, kFrameEnd);
+  OffscreenGpuTimes& gpu = statistics_.gpu;
+  gpu.uploads = between(kFrameStart, kUploadsEnd);
+  gpu.shadow = between(kUploadsEnd, kShadowEnd);
+  gpu.slot_wait = between(kShadowEnd, kTargetReady);
+  gpu.unlit = between(kTargetReady, kUnlitEnd);
+  gpu.outline = between(kUnlitEnd, kOutlineEnd);
+  gpu.opaque = between(kOutlineEnd, kOpaqueEnd);
+  gpu.transparent = between(kOpaqueEnd, kTransparentEnd);
+  gpu.resolve = between(kTransparentEnd, kResolveEnd);
+  gpu.scene = between(kTargetReady, kResolveEnd);
+  gpu.copy = between(kResolveEnd, kFrameEnd);
 }
 
 bool VulkanOffscreenRenderer::EnsureTargets(std::uint32_t width,

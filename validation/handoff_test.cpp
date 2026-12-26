@@ -15,6 +15,7 @@
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -704,7 +705,8 @@ void Handoff(const Host& host, const Toon::SceneShaders& shaders,
         tag + "a handoff frame read back");
     std::cout << tag << name << ": consumer composites equal readback\n";
   }
-  // A handed-off frame's GPU time arrives once a later call has waited for it.
+  // A handed-off frame's GPU time arrives once a later call has waited for
+  // it, and its parts follow one another through the whole frame.
   {
     const auto draws = Fixture("avatar");
     const auto image = HandOff(*renderer, draws, 256, 256);
@@ -715,6 +717,28 @@ void Handoff(const Host& host, const Toon::SceneShaders& shaders,
     Require(!timed.gpu_timing ||
                 (timed.gpu_frame == image.frame && timed.gpu_frame_ms > 0),
         tag + "a handed-off frame's GPU time was not measured");
+    const auto near = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+    const auto parts = [&](const Toon::OffscreenStatistics& s) {
+      const auto& gpu = s.gpu;
+      return near(gpu.uploads + gpu.shadow + gpu.slot_wait + gpu.scene + gpu.copy,
+                 s.gpu_frame_ms) &&
+             near(gpu.unlit + gpu.outline + gpu.opaque + gpu.transparent + gpu.resolve,
+                 gpu.scene) &&
+             gpu.opaque > 0 && gpu.scene < s.gpu_frame_ms;
+    };
+    Require(!timed.gpu_timing || parts(timed),
+        tag + "a handed-off frame's GPU parts do not add up to it");
+    const auto handed = timed.draws;
+    Require(handed.opaque > 0 && handed.triangles > 0 && handed.pipeline_binds > 0 &&
+                timed.outline_draws >= handed.outline,
+        tag + "a handed-off frame's draws were not counted");
+    (void)readback(draws, 256, 256);
+    const auto& read = renderer->statistics();
+    Require(read.draws.unlit == handed.unlit && read.draws.outline == handed.outline &&
+                read.draws.opaque == handed.opaque &&
+                read.draws.transparent == handed.transparent &&
+                read.draws.triangles == handed.triangles,
+        tag + "a readback frame counted other draws than a handed-off one");
   }
 
   // Capture: the slot's copy equals the readback product and what the

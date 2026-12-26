@@ -343,6 +343,8 @@ bool WebGpuOffscreenRenderer::Render(const DrawList& extracted, std::uint32_t wi
     return false;
   }
   statistics_.outline_draws = record.hulls;
+  statistics_.draws = {record.unlit, record.outline, record.opaque, record.transparent,
+      record.triangles, record.pipeline_binds};
   statistics_.pipelines_created = pipelines_.created();
 
   WGPUTexelCopyTextureInfo source = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;

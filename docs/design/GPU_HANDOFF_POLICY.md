@@ -148,7 +148,7 @@ Every handoff descriptor carries:
 | Readiness | Encoded timeline `VkSemaphore` and the value N to wait for |
 | State | `SHADER_READ_ONLY_OPTIMAL`, the queue family index |
 | Identity | Frame number N, the render world's scene revision, the late sample applied, if any |
-| Timing | Producer steady-clock nanoseconds at render start and submit, in the clock [DESIGN_POLICY §23](DESIGN_POLICY.md#23-performance-kpis) names; the GPU time, when timestamps exist, is known only once the frame completes, so the renderer's statistics carry it with its frame number after the next render call |
+| Timing | Producer steady-clock nanoseconds at render start and submit, in the clock [DESIGN_POLICY §23](DESIGN_POLICY.md#23-performance-kpis) names; the GPU time, when timestamps exist, is known only once the frame completes, so the renderer's statistics carry it with its frame number after the next render call, divided into the frame's parts (`OffscreenGpuTimes`), where the wait for the slot's consumers is a part of its own |
 
 Consumers needing straight alpha or display encoding convert at their own
 boundary ([render output policy §5](RENDER_OUTPUT_POLICY.md#5-hydra-and-viewport-boundaries)).

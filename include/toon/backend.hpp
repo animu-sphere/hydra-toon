@@ -109,6 +109,47 @@ struct DepthProduct {
   std::vector<float> payload;
 };
 
+// The GPU's time for each part of one offscreen frame, in milliseconds,
+// between timestamps the frame wrote as it ran. `uploads`, `shadow`,
+// `slot_wait`, `scene` and `copy` follow one another and add up to the
+// frame.
+struct OffscreenGpuTimes {
+  // Textures copied and mipmapped before the scene.
+  double uploads = 0.0;
+  // The shared shadow views drawn, MMD's self-shadow map among them; about
+  // 0 in a frame without one (shadow policy §5).
+  double shadow = 0.0;
+  // Waiting for the consumers of the slot a handed-off frame draws into to
+  // finish reading it, which is not the renderer's work (GPU handoff policy
+  // §5); about 0 in a readback frame.
+  double slot_wait = 0.0;
+  // The scene pass in the order it draws, as PresentGpuTimes divides it,
+  // and whole.
+  double unlit = 0.0;
+  double outline = 0.0;
+  double opaque = 0.0;
+  double transparent = 0.0;
+  double resolve = 0.0;
+  double scene = 0.0;
+  // The readback's or a capture's copies, or the transition that hands the
+  // slot off.
+  double copy = 0.0;
+};
+
+// What one offscreen frame recorded in its scene pass. Hulls and shadow
+// casters are OffscreenStatistics' outline_draws and shadow_caster_draws.
+struct OffscreenDrawCounts {
+  // Draw calls in each of the pass's parts, as OffscreenGpuTimes names
+  // them; a double-sided transparent surface is two, and a transparent
+  // draw's hull counts as transparent.
+  std::uint32_t unlit = 0;
+  std::uint32_t outline = 0;
+  std::uint32_t opaque = 0;
+  std::uint32_t transparent = 0;
+  std::uint64_t triangles = 0;
+  std::uint32_t pipeline_binds = 0;
+};
+
 // What an offscreen renderer has done over its lifetime. The creation and
 // upload counters are the evidence that a steady frame rebuilds nothing.
 struct OffscreenStatistics {
@@ -118,6 +159,8 @@ struct OffscreenStatistics {
   std::string late_rejection;
   // Hull draw calls in the last frame, after width and frustum omission.
   std::uint32_t outline_draws = 0;
+  // The last frame's scene pass.
+  OffscreenDrawCounts draws;
   // Draws of MMD casters into the shared shadow views in the last frame,
   // MMD's self-shadow map: 0 when no view was drawn.
   std::uint32_t shadow_draws = 0;
@@ -143,6 +186,8 @@ struct OffscreenStatistics {
   bool gpu_timing = false;
   std::uint64_t gpu_frame = 0;
   double gpu_frame_ms = 0;
+  // That frame's parts. Only the Vulkan backend times an offscreen frame.
+  OffscreenGpuTimes gpu;
   // Bytes the last frame copied to the CPU: its colour and depth products
   // (GPU handoff policy §8).
   std::uint64_t readback_bytes = 0;
