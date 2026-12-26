@@ -1487,6 +1487,7 @@ private:
     panel_state_.meshes = draws_.draws.size();
     panel_state_.lights = draws_.lights.size();
     panel_state_.counts = Toon::viewport::CountScene(draws_);
+    panel_state_.draws = statistics.draws;
     panel_state_.outline_draws = statistics.outline_draws;
     panel_state_.shadow_caster_draws = statistics.shadow_caster_draws;
     // A renderer created again for a new MSAA count starts its counts at zero.
@@ -1608,9 +1609,15 @@ private:
     timing_.cpu[7].Push(Milliseconds(prepare_start, prepare_end));
     timing_.cpu[8].Push(Milliseconds(prepare_end, end));
     timing_.cpu[9].Push(result.frame_ms);
-    if (statistics.gpu_timing && statistics.gpu_frame != timing_.gpu_frame) {
+    // A renderer created again for a new MSAA count has no timed frame yet.
+    if (statistics.gpu_timing && statistics.gpu_frame != 0 &&
+        statistics.gpu_frame != timing_.gpu_frame) {
       timing_.gpu_frame = statistics.gpu_frame;
-      timing_.gpu[0].Push(statistics.gpu_frame_ms);
+      const auto& gpu = statistics.gpu;
+      const std::array<double, kGpuRows.size()> times{gpu.uploads, gpu.shadow, gpu.slot_wait,
+          gpu.unlit, gpu.outline, gpu.opaque, gpu.transparent, gpu.resolve, gpu.scene, gpu.copy,
+          statistics.gpu_frame_ms - gpu.slot_wait, statistics.gpu_frame_ms};
+      for (std::size_t i = 0; i < times.size(); ++i) timing_.gpu[i].Push(times[i]);
     }
     const auto& latency = statistics.latency;
     timing_.latency[0].Push(latency.pose_write_ms);
@@ -1875,6 +1882,16 @@ private:
     Require(panel_state_.counts.draws > 0 && panel_state_.counts.skinned > 0 &&
                 panel_state_.counts.preview_materials == snapshot_.materials.size(),
         "the Draws section did not count the stage's skinned parts and materials");
+    Require(panel_state_.draws.opaque > 0 && panel_state_.draws.triangles > 0,
+        "the Draws section did not count the scene pass's draws");
+    if (renderer_->statistics().gpu_timing) {
+      const auto timed = timing_.gpu.back().Summarize();
+      Require(timed.count > 0 && timed.mean > 0 &&
+                  timing_.gpu[8].Summarize().mean < timed.mean &&
+                  std::all_of(timing_.gpu.begin(), timing_.gpu.end(),
+                      [&](const auto& series) { return series.Summarize().count == timed.count; }),
+          "the GPU table did not time the scene frame's parts");
+    }
     const std::string material_button = "materials-item-" + std::to_string(snapshot_.materials.front().id);
     reveal(material_button.c_str(), -1);
     click(material_button.c_str());
@@ -2089,7 +2106,14 @@ private:
   static constexpr Names kCpuRows{{{"interval", "interval"}, {"scene", "hydra"},
       {"skeletons", "skeletons"}, {"ui", "ui"}, {"wait", "wait"}, {"overlay", "overlay"},
       {"render", "render"}, {"prepare", "glyphs"}, {"submit", "present"}, {"frame", "frame"}}};
-  static constexpr std::array<std::pair<const char*, const char*>, 1> kGpuRows{{{"frame", "frame"}}};
+  // OffscreenGpuTimes in the native table's names, transparent shortened to
+  // fit the default sidebar; work is the frame without its wait for the
+  // slot's consumers.
+  static constexpr std::array<std::pair<const char*, const char*>, 12> kGpuRows{{
+      {"uploads", "uploads"}, {"shadow", "shadow"}, {"slot-wait", "slot wait"}, {"unlit", "unlit"},
+      {"outline", "outline"}, {"opaque", "opaque"}, {"transparent", "transp."},
+      {"resolve", "resolve"}, {"scene", "scene"}, {"copy", "copy"}, {"work", "work"},
+      {"frame", "frame"}}};
   static constexpr std::array<std::pair<const char*, const char*>, 4> kLatencyRows{{
       {"pose", "pose"}, {"morph", "morph"}, {"material", "material"}, {"shadow", "shadow fit"}}};
   struct Timing {

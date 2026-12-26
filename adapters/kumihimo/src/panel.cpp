@@ -659,6 +659,14 @@ void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
                                            state.counts.mmd_materials, state.counts.preview_materials)),
         Stat("textures", "Textures", std::to_string(state.counts.textures)),
         Stat("lights", "Scene lights", std::to_string(state.lights)),
+        Stat("calls", "Draw calls", std::to_string(state.draws.unlit + state.draws.outline +
+                                                   state.draws.opaque + state.draws.transparent)),
+        Stat("unlit", "Unlit draws", std::to_string(state.draws.unlit)),
+        Stat("outline", "Outline draws", std::to_string(state.draws.outline)),
+        Stat("opaque", "Opaque draws", std::to_string(state.draws.opaque)),
+        Stat("transparent", "Transparent draws", std::to_string(state.draws.transparent)),
+        Stat("triangles", "Triangles", std::to_string(state.draws.triangles)),
+        Stat("binds", "Pipeline binds", std::to_string(state.draws.pipeline_binds)),
         Stat("outlines", "Hull draws", std::to_string(state.outline_draws)),
         Stat("casters", "Shadow casters", std::to_string(state.shadow_caster_draws))});
     change.set(n.upload_rows, std::vector<ui::ViewRecord>{

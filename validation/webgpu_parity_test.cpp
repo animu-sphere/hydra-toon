@@ -890,10 +890,18 @@ int main(int argc, char** argv) {
                                    vs.shadow_caster_draws == ws.shadow_caster_draws &&
                                    vs.shadow_draws == ws.shadow_draws &&
                                    (!scene.shadows || ws.shadow_views > 0);
+        // So are the scene pass's parts and their triangles.
+        const bool draws_alike = vs.draws.unlit == ws.draws.unlit &&
+                                 vs.draws.outline == ws.draws.outline &&
+                                 vs.draws.opaque == ws.draws.opaque &&
+                                 vs.draws.transparent == ws.draws.transparent &&
+                                 vs.draws.triangles == ws.draws.triangles &&
+                                 vs.outline_draws == ws.outline_draws;
         const bool ok = c.max_difference <= limits.max_difference &&
                         c.above_one <= limits.above_one &&
                         c.coverage_mismatch <= limits.coverage * kExtent * kExtent &&
-                        c.max_depth <= scene.depth_limit && c.covered > 0 && shadows_alike;
+                        c.max_depth <= scene.depth_limit && c.covered > 0 && shadows_alike &&
+                        draws_alike;
         passed = passed && ok;
         const std::string label = scene.name +
             (mode == Toon::BackgroundMode::Opaque ? "-opaque" : "-transparent") +
@@ -909,6 +917,7 @@ int main(int argc, char** argv) {
                 << ", \"shadow_views\": " << ws.shadow_views
                 << ", \"shadow_caster_draws\": " << ws.shadow_caster_draws
                 << ", \"shadow_views_alike\": " << (shadows_alike ? "true" : "false")
+                << ", \"draws_alike\": " << (draws_alike ? "true" : "false")
                 << ", \"limit_max\": " << limits.max_difference
                 << ", \"limit_above_one\": " << limits.above_one
                 << ", \"limit_coverage\": " << limits.coverage
@@ -920,7 +929,7 @@ int main(int argc, char** argv) {
                   << c.coverage_mismatch << " depth " << c.max_depth << " views "
                   << ws.shadow_views << '/' << vs.shadow_views << " casters "
                   << ws.shadow_caster_draws << '/' << vs.shadow_caster_draws
-                  << (ok ? "" : "  FAIL")
+                  << (draws_alike ? "" : " draws-differ") << (ok ? "" : "  FAIL")
                   << '\n';
         if (!images.empty()) {
           Toon::viewport::WriteForegroundPng((images / (label + "-vulkan.png")).string(), vc);

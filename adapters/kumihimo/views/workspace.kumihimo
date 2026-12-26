@@ -454,7 +454,7 @@ view Workspace {
                                 Slider { id: "morph-weight"  style: Setting  label: morph_weight_label  value: bind(morph_weight)  min: 0  max: 1  step: 0.01  continuous: true }
                                 Table {
                                     id: "morph-weights"
-                                    style: Counts
+                                    style: LongCounts
                                     label: "Weights"
                                     rows: morph_rows
                                     row_key: "key"
@@ -590,7 +590,7 @@ view Workspace {
                                 // has hundreds, so only the rows in view are composed.
                                 Table {
                                     id: "joints"
-                                    style: Dense
+                                    style: LongDense
                                     label: "Joints"
                                     rows: joint_rows
                                     row_key: "key"
@@ -646,7 +646,7 @@ view Workspace {
                                 TableColumn { key: "max"  label: "max"  width: 3fr }
                                 TableColumn { key: "stddev"  label: "stddev"  width: 3fr }
                             }
-                            Text { style: Note  text: "GPU: the scene frame from its first command to its last, readback copies included" }
+                            Text { style: Note  text: "GPU: the scene frame's parts. Slot wait is for this window to finish reading the image drawn into; copy is the readback or handoff; work is the frame without the slot wait" }
                             if gpu_timestamps {
                                 Table {
                                     id: "gpu-timing"

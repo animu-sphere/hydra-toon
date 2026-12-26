@@ -471,6 +471,11 @@ void SkeletonContract() {
   (void)event(Activate{});
   open.Update(state, size);
   Require(open.skeleton_view().joint == "joint299", "End must reach the last joint");
+  const auto table = open.bounds("joints"), header = open.bounds("joints-header");
+  const auto last = open.bounds("joints-item-299");
+  Require(std::abs(header.origin.y - table.origin.y) < 1 && last.origin.y > header.origin.y + header.size.height &&
+              last.origin.y + last.size.height <= table.origin.y + table.size.height + 1,
+      "a scrolled joint table must keep its header over the rows");
   // The skeleton went away: the highlight goes with it.
   skeletons.clear();
   open.Update(state, size);

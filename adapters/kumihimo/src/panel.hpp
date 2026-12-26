@@ -17,6 +17,7 @@
 #include <kumihimo/style/style_sheet.hpp>
 #include <kumihimo/ui/runtime.hpp>
 
+#include <toon/backend.hpp>
 #include <toon/extraction.hpp>
 
 #include <chrono>
@@ -72,6 +73,7 @@ struct PanelState {
   std::size_t meshes = 0;
   std::size_t lights = 0;
   Toon::viewport::SceneCounts counts;
+  Toon::OffscreenDrawCounts draws;
   std::uint32_t outline_draws = 0;
   std::uint32_t shadow_caster_draws = 0;
   // Uploads by kind.
