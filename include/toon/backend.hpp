@@ -131,6 +131,9 @@ struct OffscreenGpuTimes {
   double transparent = 0.0;
   double resolve = 0.0;
   double scene = 0.0;
+  // A handed-off frame's pictures of its shadow views (GPU handoff policy
+  // §13); about 0 in a frame without them.
+  double shadow_previews = 0.0;
   // The readback's or a capture's copies, or the transition that hands the
   // slot off.
   double copy = 0.0;

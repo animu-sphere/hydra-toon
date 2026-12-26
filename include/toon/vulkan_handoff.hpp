@@ -8,12 +8,14 @@
 // encoded in std::uintptr_t and enumerations as their numeric values, as in
 // vulkan_present.hpp.
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include <toon/backend.hpp>
+#include <toon/extraction.hpp>
 #include <toon/vulkan_backend.hpp>
 
 namespace Toon {
@@ -85,6 +87,39 @@ struct HandoffOptions {
   // Product slots: two to four. Three let two consumers hold different
   // slots and leave one to render into; two suit a single consumer.
   std::uint32_t slots = 3;
+  // Texels on a side of each shadow view's preview, 128 to 512 (§13,
+  // HOST-Q5). Nothing is allocated until previews are on.
+  std::uint32_t shadow_preview_size = 256;
+};
+
+// What one tile of a frame's shadow previews shows, from the ShadowView it
+// pictures.
+struct HandoffShadowView {
+  // The light's id; 0 for the fallback key.
+  LightId light = 0;
+  bool perspective = false;
+  // The depth range in scene units, as ShadowView gives it: grey 0 is its
+  // near side and 1 its far side.
+  double depth = 0.0;
+  double near_plane = 0.0;
+};
+
+// Pictures of a frame's shadow views (GPU handoff policy §13), in one RGBA8
+// image of two by two square tiles that belongs to the product's slot. View
+// i is in column i mod 2 and row i div 2 from the top left, the view's up at
+// the top: its stored depth as a linear grey, opaque. A tile past `count` is
+// transparent. The image has the product's format, layout, queue family and
+// interpretation; its semaphore and value cover both, and so does the
+// consumer's release.
+struct HandoffShadowPreviews {
+  // Encoded VkImage and VkImageView; 0 when the frame drew none.
+  std::uintptr_t image = 0;
+  std::uintptr_t view = 0;
+  // Texels on a side of a tile; the image is twice as wide and high.
+  std::uint32_t tile = 0;
+  // Tiles drawn, and what each shows.
+  std::uint32_t count = 0;
+  std::array<HandoffShadowView, kShadowViewCapacity> views{};
 };
 
 // One handed-off frame (GPU handoff policy §6). Consumers sample `view` in
@@ -126,6 +161,8 @@ struct HandoffImage {
   // OffscreenStatistics::gpu_frame_ms when gpu_frame equals `frame`.
   std::int64_t render_started = 0;
   std::int64_t submitted = 0;
+  // The frame's shadow views, when SetShadowPreviews asked for them.
+  HandoffShadowPreviews shadow_previews;
 };
 
 enum class HandoffStatus {
@@ -158,6 +195,10 @@ struct HandoffStatistics {
   // Consumer release values a frame waited for on the GPU.
   std::uint64_t release_waits = 0;
   std::uint64_t captures = 0;
+  // Frames handed off with shadow previews, and preview images created: at
+  // most one a slot.
+  std::uint64_t shadow_previews = 0;
+  std::uint64_t shadow_preview_images = 0;
 };
 
 // An offscreen renderer that also hands its product off on the GPU (GPU
@@ -197,6 +238,12 @@ public:
   virtual void RequestCapture() = 0;
   [[nodiscard]] virtual bool TakeCapture(ColorProduct& color,
       std::string& error) = 0;
+
+  // Whether later handed-off frames carry pictures of their shadow views
+  // (HandoffImage::shadow_previews; GPU handoff policy §13). Off at first;
+  // a host switches it between render calls. False when the pass cannot be
+  // made, with previews left off.
+  [[nodiscard]] virtual bool SetShadowPreviews(bool on, std::string& error) = 0;
 
   [[nodiscard]] virtual const HandoffStatistics& handoff_statistics() const = 0;
 };

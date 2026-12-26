@@ -11,7 +11,8 @@ target_include_directories(toon-render-vulkan PUBLIC
 target_link_libraries(toon-render-vulkan PUBLIC Toon::RenderExtraction)
 target_compile_features(toon-render-vulkan PUBLIC cxx_std_20)
 if(TOON_WITH_VULKAN)
-  target_sources(toon-render-vulkan PRIVATE vulkan_overlay.cpp vulkan_scene.cpp vulkan_composite.cpp)
+  target_sources(toon-render-vulkan PRIVATE vulkan_overlay.cpp vulkan_scene.cpp vulkan_composite.cpp
+    vulkan_shadow_preview.cpp)
   target_link_libraries(toon-render-vulkan PRIVATE Vulkan::Vulkan Toon::BackendShared)
   target_compile_definitions(toon-render-vulkan PRIVATE TOON_HAS_VULKAN=1)
 
@@ -28,6 +29,7 @@ if(TOON_WITH_VULKAN)
     scene/shadow.slang
     present/overlay.slang
     present/composite.slang
+    present/shadow_preview.slang
     INCLUDES bindings/bindings.slang bindings/bindings_vulkan.slang
       bindings/bindings_webgpu.slang common/skinning.slang
       common/surface_common.slang mtoon/mtoon_common.slang

@@ -7,7 +7,8 @@
 // owns, at 1x and 4x, comparing both products byte for byte. Its reference
 // consumer samples handed-off frames on the GPU and must equal the CPU
 // composite of the readback product exactly, through capture, several
-// consumers, held slots, resize and rings of two and four slots.
+// consumers, held slots, resize and rings of two and four slots. The shadow
+// previews (§13) are compared with the depths the core's views project.
 #include <toon/vulkan_handoff.hpp>
 #include "lending_host.hpp"
 #include "rgba_fixture_scenes.hpp"
@@ -720,7 +721,8 @@ void Handoff(const Host& host, const Toon::SceneShaders& shaders,
     const auto near = [](double a, double b) { return std::abs(a - b) < 1e-6; };
     const auto parts = [&](const Toon::OffscreenStatistics& s) {
       const auto& gpu = s.gpu;
-      return near(gpu.uploads + gpu.shadow + gpu.slot_wait + gpu.scene + gpu.copy,
+      return near(gpu.uploads + gpu.shadow + gpu.slot_wait + gpu.scene +
+                      gpu.shadow_previews + gpu.copy,
                  s.gpu_frame_ms) &&
              near(gpu.unlit + gpu.outline + gpu.opaque + gpu.transparent + gpu.resolve,
                  gpu.scene) &&
@@ -938,6 +940,305 @@ void Rings(const Host& host, const Toon::SceneShaders& shaders,
       "Vulkan validation messages on the lent device: " + host.messages().first);
 }
 
+// A wall and two squares above it, all across z, which a view's depth can be
+// computed for exactly. The squares are off both axes, so a tile that is
+// flipped or turned shows.
+struct Plane {
+  float left, right, bottom, top, z;
+};
+constexpr Plane kPlanes[] = {
+    {-0.9F, 0.9F, -0.9F, 0.9F, 0.0F},
+    {0.1F, 0.5F, 0.3F, 0.6F, 0.5F},
+    {-0.6F, -0.4F, -0.1F, 0.4F, 0.25F},
+};
+
+struct PreviewScene {
+  Toon::DrawList draws;
+  std::vector<Toon::LightId> lights;
+};
+
+// The planes under the first `lights` of two directional lights and a spot.
+PreviewScene Planes(std::size_t lights) {
+  Toon::RenderWorld world;
+  Toon::ToonView view;
+  view.projection.m[10] = -1;
+  world.SetView(view);
+  Toon::ToonMaterial material;
+  material.model = Toon::ToonShadingModel::MToon;
+  for (const Plane& plane : kPlanes) {
+    toon_fixtures::Quad(world, plane.left, plane.right, plane.bottom, plane.top,
+        plane.z, material);
+  }
+  Toon::ToonLight straight;
+  Toon::ToonLight tilted;
+  tilted.direction = {0.4F, -0.2F, -1.0F};
+  Toon::ToonLight spot;
+  spot.type = Toon::ToonLightType::Spot;
+  spot.position = {0.2F, 0.1F, 3.0F};
+  spot.cone_angle = 25.0F;
+  PreviewScene scene;
+  const Toon::ToonLight all[] = {straight, tilted, spot};
+  for (std::size_t at = 0; at < lights; ++at) {
+    const auto id = world.CreateLight();
+    world.SetLight(id, all[at]);
+    scene.lights.push_back(id);
+  }
+  scene.draws = Toon::ExtractDrawList(world.Commit());
+  return scene;
+}
+
+// The depth the planes give `view` at clip-space (x, y): the nearest one's,
+// or the far side's 1.
+double PlaneDepth(const Toon::ShadowView& view, double x, double y) {
+  const auto& m = view.clip_from_world.m;
+  double nearest = 1.0;
+  for (const Plane& plane : kPlanes) {
+    // The point of the plane that projects there: two linear equations.
+    const auto row = [&](int r, double at, double (&out)[3]) {
+      out[0] = m[r] - at * m[3];
+      out[1] = m[4 + r] - at * m[7];
+      out[2] = -((m[8 + r] - at * m[11]) * plane.z + m[12 + r] - at * m[15]);
+    };
+    double a[3];
+    double b[3];
+    row(0, x, a);
+    row(1, y, b);
+    const double determinant = a[0] * b[1] - a[1] * b[0];
+    const double px = (a[2] * b[1] - a[1] * b[2]) / determinant;
+    const double py = (a[0] * b[2] - a[2] * b[0]) / determinant;
+    if (px < plane.left || px > plane.right || py < plane.bottom || py > plane.top) {
+      continue;
+    }
+    const double z = m[2] * px + m[6] * py + m[10] * plane.z + m[14];
+    const double w = m[3] * px + m[7] * py + m[11] * plane.z + m[15];
+    nearest = std::min(nearest, z / w);
+  }
+  return nearest;
+}
+
+// The handed-off previews as a consumer samples them: the image over black
+// and over white, equal where it is opaque. The caller releases `frame` with
+// `value`.
+std::vector<std::uint8_t> ReadPreviews(Consumer& consumer,
+    const Toon::HandoffImage& frame, std::uint64_t& value) {
+  Toon::HandoffImage image = frame;
+  image.view = frame.shadow_previews.view;
+  image.width = image.height = frame.shadow_previews.tile * 2U;
+  (void)consumer.Submit(image, kBackgrounds[0]);
+  auto pixels = consumer.Read();
+  value = consumer.Submit(image, kBackgrounds[1]);
+  const auto over_white = consumer.Read();
+  for (std::size_t at = 0; at < pixels.size(); at += 4U) {
+    // Alpha, from what the white background adds.
+    pixels[at + 3] = static_cast<std::uint8_t>(255 - (over_white[at] - pixels[at]));
+  }
+  return pixels;
+}
+
+// Every tile against the depth the core's own fit projects, within one 8-bit
+// step, texels a plane's edge passes through left out.
+// Returns the greatest difference, in steps.
+double CheckTiles(const std::vector<std::uint8_t>& pixels,
+    const Toon::HandoffShadowPreviews& previews, const PreviewScene& scene,
+    const std::string& tag) {
+  Toon::ShadowFit fit;
+  fit.Update(scene.draws);
+  Require(previews.count == scene.lights.size() &&
+              fit.views().size() == scene.lights.size(),
+      tag + "the previews do not show every light's view");
+  const double resolution =
+      Toon::ShadowResolution(scene.draws.shadow_settings.resolution);
+  const double texel = 2.0 / resolution;
+  const std::uint32_t tile = previews.tile;
+  double greatest = 0.0;
+  for (std::uint32_t index = 0; index < 4U; ++index) {
+    std::uint32_t compared = 0;
+    std::uint32_t planes = 0;
+    for (std::uint32_t y = 0; y < tile; ++y) {
+      for (std::uint32_t x = 0; x < tile; ++x) {
+        const std::size_t at =
+            ((std::size_t{index / 2U} * tile + y) * tile * 2U + index % 2U * tile + x) * 4U;
+        if (index >= previews.count) {
+          Require(pixels[at] == 0 && pixels[at + 3] == 0,
+              tag + "a tile without a view is not transparent");
+          continue;
+        }
+        Require(pixels[at + 3] == 255 && pixels[at] == pixels[at + 1] &&
+                    pixels[at] == pixels[at + 2],
+            tag + "a view's tile is not an opaque grey");
+        const Toon::ShadowView& view = fit.views()[index];
+        // The centre of the shadow map's texel the preview's nearest one
+        // shows. The tile's top is the view's up.
+        const double u = (std::floor((x + 0.5) / tile * resolution) + 0.5) * texel - 1.0;
+        const double v =
+            (std::floor((tile - y - 0.5) / tile * resolution) + 0.5) * texel - 1.0;
+        double depth = PlaneDepth(view, u, v);
+        bool edge = false;
+        for (const double dx : {-1.0, 1.0}) {
+          for (const double dy : {-1.0, 1.0}) {
+            edge = edge || std::abs(PlaneDepth(view, u + dx * texel, v + dy * texel) -
+                                    depth) > 1.0 / 255.0;
+          }
+        }
+        if (edge) continue;
+        ++compared;
+        if (depth < 1.0) {
+          ++planes;
+          // The caster pass stores it one texel's slope farther, its
+          // rasterizer bias.
+          depth += std::max(std::abs(PlaneDepth(view, u + texel, v) - depth),
+              std::abs(PlaneDepth(view, u, v + texel) - depth));
+        }
+        greatest = std::max(greatest, std::abs(pixels[at] - depth * 255.0));
+        Require(std::abs(pixels[at] - depth * 255.0) <= 1.0,
+            tag + "tile " + std::to_string(index) + " at " + std::to_string(x) + "," +
+                std::to_string(y) + " is " + std::to_string(pixels[at]) + ", not " +
+                std::to_string(depth * 255.0));
+      }
+    }
+    if (index < previews.count) {
+      const Toon::ShadowView& view = fit.views()[index];
+      const Toon::HandoffShadowView& named = previews.views[index];
+      Require(named.light == scene.lights[index] && named.light == view.light &&
+                  named.perspective == view.perspective && named.depth == view.depth &&
+                  named.near_plane == view.near_plane,
+          tag + "a tile names another view");
+      Require(compared > tile * tile * 9U / 10U && planes > tile * tile / 10U,
+          tag + "too few texels of a tile could be compared");
+    }
+  }
+  return greatest;
+}
+
+// The shadow previews (GPU handoff policy §13).
+void Previews(const Host& host, const Toon::SceneShaders& shaders,
+    std::uint32_t samples) {
+  Toon::FrameStatus status = Toon::FrameStatus::Fail;
+  std::string error;
+  for (const std::uint32_t size : {127U, 513U}) {
+    Require(Toon::CreateHandoffRenderer(host.Lend(), shaders, status, error,
+                {samples}, {3, size}) == nullptr &&
+                status == Toon::FrameStatus::Fail,
+        "a preview of " + std::to_string(size) + " texels was not refused");
+  }
+  Consumer consumer(host, shaders);
+  // Shaders without the pass: refused when asked for, and frames go on.
+  {
+    auto old = shaders;
+    old.shadow_preview_fragment.clear();
+    auto renderer = Toon::CreateHandoffRenderer(host.Lend(), old, status, error, {samples});
+    Require(renderer != nullptr, error);
+    Require(!renderer->SetShadowPreviews(true, error) && !error.empty(),
+        "previews without their shaders were not refused");
+    const auto image = HandOff(*renderer, Planes(1).draws, 256, 256);
+    Release(*renderer, image, nullptr, 0);
+    Require(image.shadow_previews.view == 0, "refused previews were drawn");
+  }
+  for (const std::uint32_t size : {128U, 256U, 300U, 512U}) {
+    const std::string tag =
+        std::to_string(samples) + "x, previews of " + std::to_string(size) + ": ";
+    auto renderer = Toon::CreateHandoffRenderer(host.Lend(), shaders, status, error,
+        {samples}, {3, size});
+    Require(renderer != nullptr, tag + error);
+    Require(renderer->SetBackground({Toon::BackgroundMode::Transparent, {}}, error), error);
+    const auto& stats = renderer->handoff_statistics();
+    const auto three = Planes(3);
+    Toon::ColorProduct product;
+    Toon::DepthProduct depth;
+    Require(renderer->Render(three.draws, 256, 256, product, depth, error), error);
+
+    // Off, a frame has none and allocates none.
+    auto image = HandOff(*renderer, three.draws, 256, 256);
+    Require(image.shadow_previews.view == 0 && image.shadow_previews.image == 0 &&
+                image.shadow_previews.count == 0 && stats.shadow_previews == 0 &&
+                stats.shadow_preview_images == 0,
+        tag + "previews were drawn unasked");
+    auto value = consumer.Submit(image, kBackgrounds[2]);
+    Release(*renderer, image, &consumer, value);
+    const auto without = consumer.Read();
+    Require(without == Composite(product, kBackgrounds[2]), tag + "the product differs");
+
+    // On: every tile's depths, and the product and its capture unchanged.
+    Require(renderer->SetShadowPreviews(true, error), tag + error);
+    renderer->RequestCapture();
+    const auto held = HandOff(*renderer, three.draws, 256, 256);
+    Require(held.shadow_previews.view != 0 && held.shadow_previews.image != 0 &&
+                held.shadow_previews.tile == size && stats.shadow_previews == 1 &&
+                stats.shadow_preview_images == 1,
+        tag + "the preview descriptor is incomplete");
+    const auto pictures = ReadPreviews(consumer, held, value);
+    double greatest = CheckTiles(pictures, held.shadow_previews, three, tag);
+    (void)consumer.Submit(held, kBackgrounds[2]);
+    Require(consumer.Read() == without, tag + "previews changed the product");
+    Toon::ColorProduct captured;
+    Require(renderer->TakeCapture(captured, error), error);
+    Require(captured.payload == product.payload, tag + "previews changed the capture");
+
+    // Another resolution and other counts of lights, `held` still held: the
+    // map is rebuilt and the other slots drawn into, and its tiles stay.
+    for (const std::uint32_t resolution : {512U, 1024U}) {
+      for (const std::size_t lights : {std::size_t{1}, std::size_t{2}, std::size_t{3}}) {
+        auto scene = Planes(lights);
+        scene.draws.shadow_settings.resolution = resolution;
+        const auto next = HandOff(*renderer, scene.draws, 256, 256);
+        const auto tiles = ReadPreviews(consumer, next, value);
+        greatest = std::max(greatest,
+            CheckTiles(tiles, next.shadow_previews, scene,
+                tag + std::to_string(resolution) + ", " + std::to_string(lights) + " lights: "));
+        Release(*renderer, next, &consumer, value);
+      }
+    }
+    Require(stats.shadow_preview_images == 3, tag + "a slot made its preview more than once");
+    Require(ReadPreviews(consumer, held, value) == pictures,
+        tag + "a held slot's previews were drawn over");
+
+    // Without a view there is no preview; the slot keeps its image.
+    auto unshadowed = Planes(1);
+    unshadowed.draws.shadows = false;
+    unshadowed.draws.mmd_self_shadow = false;
+    image = HandOff(*renderer, unshadowed.draws, 256, 256);
+    Release(*renderer, image, nullptr, 0);
+    Require(image.shadow_previews.view == 0, tag + "a frame without views had a preview");
+
+    // A resize gives new slots their own, and the held old one stays.
+    image = HandOff(*renderer, three.draws, 320, 180);
+    Require(image.generation == held.generation + 1 && stats.shadow_preview_images == 4,
+        tag + "a resized slot has no preview of its own");
+    const auto resized = ReadPreviews(consumer, image, value);
+    // The fit follows the camera, which is the draw list's, not the extent's.
+    greatest = std::max(greatest,
+        CheckTiles(resized, image.shadow_previews, three, tag + "resized: "));
+    Release(*renderer, image, &consumer, value);
+    Require(ReadPreviews(consumer, held, value) == pictures,
+        tag + "a held slot of the old generation lost its previews");
+    Release(*renderer, held, &consumer, value);
+
+    // The pass's GPU time is a part of its own, and the parts add up.
+    image = HandOff(*renderer, three.draws, 320, 180);
+    Release(*renderer, image, nullptr, 0);
+    const auto& timed = renderer->statistics();
+    const auto parts_add_up = [&] {
+      const auto& gpu = timed.gpu;
+      return std::abs(gpu.uploads + gpu.shadow + gpu.slot_wait + gpu.scene +
+                      gpu.shadow_previews + gpu.copy - timed.gpu_frame_ms) < 1e-6;
+    };
+    Require(!timed.gpu_timing || (timed.gpu.shadow_previews > 0 && parts_add_up()),
+        tag + "the previews' GPU time is not a part of the frame's");
+
+    // Off again.
+    Require(renderer->SetShadowPreviews(false, error), error);
+    const auto drawn = stats.shadow_previews;
+    image = HandOff(*renderer, three.draws, 320, 180);
+    Release(*renderer, image, nullptr, 0);
+    Require(image.shadow_previews.view == 0 && stats.shadow_previews == drawn,
+        tag + "previews were drawn once off");
+    std::cout << tag << "tiles within " << greatest << " steps of the projected depths; " << drawn
+              << " frames, preview pass " << timed.gpu.shadow_previews << " ms\n";
+    Require(host.messages().count == 0,
+        "Vulkan validation messages on the lent device: " + host.messages().first);
+  }
+}
+
 // Device loss is not reproducible on demand; the host's recovery is: it
 // destroys the renderer and its device, creates both again and acquires.
 void Recreate(const Toon::SceneShaders& shaders) {
@@ -982,6 +1283,7 @@ int main(int argc, char** argv) {
       Compare(host, shaders, samples);
       Handoff(host, shaders, samples);
       Rings(host, shaders, samples);
+      Previews(host, shaders, samples);
     }
     // Every renderer and consumer has gone; the device and what the host
     // made remain the host's, and destroying the device reports nothing

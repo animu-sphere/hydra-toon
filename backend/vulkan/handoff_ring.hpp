@@ -20,6 +20,9 @@ namespace Toon::vulkan_internal {
 
 struct ProductSlot {
   DeviceImage image;
+  // The slot's shadow previews (§13), made by its first frame that draws
+  // them; none before.
+  DeviceImage preview;
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   std::uint64_t generation = 0;
@@ -85,12 +88,12 @@ private:
 };
 
 // The renderer on a device a host lent and the caller has checked against
-// the requirements, with a ring of `slots` slots. It destroys what it
+// the requirements, with the ring `handoff` asks for. It destroys what it
 // creates on the device and never the device itself; a lent device's
 // validation messages go to its host's instance.
 std::unique_ptr<HandoffRenderer> CreateLentRenderer(
     const OffscreenDevice& device, const SceneShaders& shaders,
-    const RenderOptions& options, std::uint32_t slots, FrameStatus& status,
-    std::string& detail);
+    const RenderOptions& options, const HandoffOptions& handoff,
+    FrameStatus& status, std::string& detail);
 
 } // namespace Toon::vulkan_internal

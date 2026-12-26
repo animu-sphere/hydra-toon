@@ -18,6 +18,7 @@
 #include "handoff_ring.hpp"
 #include "vulkan_internal.hpp"
 #include "vulkan_scene.hpp"
+#include "vulkan_shadow_preview.hpp"
 #endif
 
 namespace Toon {
@@ -42,7 +43,9 @@ SceneShaders SceneShadersIn(const std::string& directory) {
       (root / "preview_surface.vert.spv").string(),
       (root / "preview_surface.frag.spv").string(),
       (root / "composite.vert.spv").string(),
-      (root / "composite.frag.spv").string()};
+      (root / "composite.frag.spv").string(),
+      (root / "shadow_preview.vert.spv").string(),
+      (root / "shadow_preview.frag.spv").string()};
 }
 
 BackendCapability ProbeVulkanBackend() {
@@ -108,6 +111,7 @@ using vulkan_internal::OffscreenDevice;
 using vulkan_internal::ProductRing;
 using vulkan_internal::ProductSlot;
 using vulkan_internal::ShadowMap;
+using vulkan_internal::ShadowPreviewRenderer;
 using vulkan_internal::SceneAttachments;
 using vulkan_internal::SceneDeviceFeatures;
 using vulkan_internal::SceneShaderWords;
@@ -138,6 +142,7 @@ enum Timestamp : std::uint32_t {
   kOpaqueEnd,
   kTransparentEnd,
   kResolveEnd,
+  kPreviewsEnd,
   kFrameEnd,
   kTimestampCount,
 };
@@ -166,10 +171,10 @@ public:
   // device: the owned path. Skip when this environment cannot render.
   FrameStatus CreateDevice(OffscreenDevice& device, std::string& detail);
   // Everything the renderer draws with, on its own device or a lent one,
-  // with a product ring of `slots` slots.
+  // with the product ring `handoff` asks for.
   FrameStatus Initialize(const OffscreenDevice& device,
       const SceneShaders& shaders, const RenderOptions& options,
-      std::uint32_t slots, std::string& detail);
+      const HandoffOptions& handoff, std::string& detail);
 
   [[nodiscard]] bool Render(const DrawList& draws, std::uint32_t width,
       std::uint32_t height, ColorProduct& color, DepthProduct& depth,
@@ -182,6 +187,7 @@ public:
       std::uintptr_t semaphore, std::uint64_t value,
       std::string& error) override;
   void RequestCapture() override { capture_requested_ = true; }
+  [[nodiscard]] bool SetShadowPreviews(bool on, std::string& error) override;
   [[nodiscard]] bool TakeCapture(ColorProduct& color,
       std::string& error) override;
 
@@ -209,10 +215,13 @@ private:
   // the frame reads written; `frame` is the draw list it draws.
   bool Prepare(const DrawList& extracted, std::uint32_t width,
       std::uint32_t height, const DrawList*& frame, std::string& error);
+  // The slot's preview image, made once.
+  bool EnsurePreview(ProductSlot& slot, std::string& error);
   // Records the frame: the scene into `color`, resolved into it when
-  // multisampled, then `finish`.
+  // multisampled, the shadow views into `preview` unless null, then
+  // `finish`.
   bool Record(const DrawList& draws, VkImage color, VkImageView color_view,
-      Finish finish, std::string& error);
+      const DeviceImage* preview, Finish finish, std::string& error);
   // Submits the recorded frame, ordered after the previous one and after
   // `waits` on the GPU.
   bool Submit(const std::vector<VkSemaphoreSubmitInfo>& waits,
@@ -277,6 +286,13 @@ private:
   ProductRing ring_;
   HandoffStatistics handoff_;
   bool capture_requested_ = false;
+  // Shadow previews (§13): the pass, made when first asked for, its shaders,
+  // the texels on a side of a tile, and whether frames draw them.
+  ShadowPreviewRenderer previews_;
+  std::string preview_vertex_;
+  std::string preview_fragment_;
+  std::uint32_t preview_size_ = 0;
+  bool previews_on_ = false;
   // The frame that copied its slot for TakeCapture, 0 for none, its extent
   // and the copy.
   std::uint64_t capture_frame_ = 0;
@@ -355,14 +371,17 @@ FrameStatus VulkanOffscreenRenderer::CreateDevice(OffscreenDevice& device,
 
 FrameStatus VulkanOffscreenRenderer::Initialize(const OffscreenDevice& device,
     const SceneShaders& shaders, const RenderOptions& options,
-    std::uint32_t slots, std::string& detail) {
+    const HandoffOptions& handoff, std::string& detail) {
   physical_device_ = device.physical_device;
   device_ = device.device;
   queue_ = device.queue;
   queue_family_ = device.queue_family;
   pipelines_.alpha_to_one = device.alpha_to_one;
-  ring_.Initialize(physical_device_, device_, slots);
-  handoff_.slots = slots;
+  ring_.Initialize(physical_device_, device_, handoff.slots);
+  handoff_.slots = handoff.slots;
+  preview_vertex_ = shaders.shadow_preview_vertex;
+  preview_fragment_ = shaders.shadow_preview_fragment;
+  preview_size_ = handoff.shadow_preview_size;
   SceneShaderWords words;
   if (!LoadSceneShaders(shaders, words, detail)) {
     return FrameStatus::Fail;
@@ -488,7 +507,7 @@ bool VulkanOffscreenRenderer::Render(const DrawList& extracted,
   }
   const DrawList* frame = nullptr;
   if (!Prepare(extracted, width, height, frame, error) ||
-      !Record(*frame, color_.image, color_.view, Finish::Readback, error) ||
+      !Record(*frame, color_.image, color_.view, nullptr, Finish::Readback, error) ||
       !Submit({}, error)) {
     return false;
   }
@@ -559,9 +578,15 @@ HandoffStatus VulkanOffscreenRenderer::RenderHandoff(const DrawList& extracted,
   }
   const bool capture = capture_requested_;
   const DrawList* frame = nullptr;
-  if (!Prepare(extracted, width, height, frame, error) ||
+  if (!Prepare(extracted, width, height, frame, error)) {
+    return failed();
+  }
+  const std::vector<ShadowView>& views = shadow_.fit().views();
+  const bool preview = previews_on_ && !views.empty();
+  if ((preview && !EnsurePreview(*slot, error)) ||
       (capture && !EnsureCapture(width, height, error)) ||
       !Record(*frame, slot->image.image, slot->image.view,
+          preview ? &slot->preview : nullptr,
           capture ? Finish::Capture : Finish::Handoff, error) ||
       !Submit(slot->waits, error)) {
     return failed();
@@ -588,6 +613,18 @@ HandoffStatus VulkanOffscreenRenderer::RenderHandoff(const DrawList& extracted,
   handed.inputs = frame->inputs;
   handed.render_started = started;
   handed.submitted = statistics_.latency.submitted;
+  if (preview) {
+    HandoffShadowPreviews& previews = handed.shadow_previews;
+    previews.image = reinterpret_cast<std::uintptr_t>(slot->preview.image);
+    previews.view = reinterpret_cast<std::uintptr_t>(slot->preview.view);
+    previews.tile = preview_size_;
+    previews.count = static_cast<std::uint32_t>(views.size());
+    for (std::size_t at = 0; at < views.size(); ++at) {
+      previews.views[at] = {views[at].light, views[at].perspective,
+          views[at].depth, views[at].near_plane};
+    }
+    ++handoff_.shadow_previews;
+  }
   ring_.Publish(*slot, handed);
   image = handed;
   if (capture) {
@@ -619,6 +656,33 @@ bool VulkanOffscreenRenderer::Release(const HandoffImage& image,
       reinterpret_cast<VkSemaphore>(semaphore), value, error);
   UpdateHandoffStatistics();
   return released;
+}
+
+bool VulkanOffscreenRenderer::SetShadowPreviews(bool on, std::string& error) {
+  if (on && !previews_.ready() &&
+      !previews_.Initialize(device_, preview_vertex_, preview_fragment_, error)) {
+    previews_.Destroy();
+    previews_on_ = false;
+    return false;
+  }
+  previews_on_ = on;
+  return true;
+}
+
+bool VulkanOffscreenRenderer::EnsurePreview(ProductSlot& slot,
+    std::string& error) {
+  if (slot.preview.image != VK_NULL_HANDLE) {
+    return true;
+  }
+  const std::uint32_t side = preview_size_ * vulkan_internal::kPreviewTiles;
+  if (!CreateDeviceImage(physical_device_, device_, kColorFormat,
+          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+          VK_IMAGE_ASPECT_COLOR_BIT, side, side, slot.preview, error)) {
+    DestroyDeviceImage(device_, slot.preview);
+    return false;
+  }
+  ++handoff_.shadow_preview_images;
+  return true;
 }
 
 bool VulkanOffscreenRenderer::TakeCapture(ColorProduct& color,
@@ -682,7 +746,8 @@ bool VulkanOffscreenRenderer::Prepare(const DrawList& extracted,
 }
 
 bool VulkanOffscreenRenderer::Record(const DrawList& draws, VkImage color,
-    VkImageView color_view, Finish finish, std::string& error) {
+    VkImageView color_view, const DeviceImage* preview, Finish finish,
+    std::string& error) {
   if (!VulkanOk(vkResetCommandBuffer(command_, 0), "vkResetCommandBuffer",
           error)) {
     return false;
@@ -748,20 +813,27 @@ bool VulkanOffscreenRenderer::Record(const DrawList& draws, VkImage color,
         VK_ACCESS_2_NONE, stage, access, VK_IMAGE_LAYOUT_UNDEFINED,
         VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
   };
-  const VkImageMemoryBarrier2 to_attachment[] = {
+  std::vector<VkImageMemoryBarrier2> to_attachment = {
       color_to_attachment(color),
       depth_to_attachment(depth_.image, depth_product_stage,
           depth_product_access),
-      color_to_attachment(color_samples_.image),
-      depth_to_attachment(depth_samples_.image,
-          VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
-              VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-          VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-              VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT),
   };
+  if (multisampled) {
+    to_attachment.push_back(color_to_attachment(color_samples_.image));
+    to_attachment.push_back(depth_to_attachment(depth_samples_.image,
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+            VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT));
+  }
+  // With the slot's colour, so one wait for its consumers covers both.
+  if (preview != nullptr) {
+    to_attachment.push_back(color_to_attachment(preview->image));
+  }
   VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-  dependency.imageMemoryBarrierCount = multisampled ? 4U : 2U;
-  dependency.pImageMemoryBarriers = to_attachment;
+  dependency.imageMemoryBarrierCount =
+      static_cast<std::uint32_t>(to_attachment.size());
+  dependency.pImageMemoryBarriers = to_attachment.data();
   vkCmdPipelineBarrier2(command_, &dependency);
   // After the transition, which waits for the slot's consumers.
   WriteTimestamp(kTargetReady);
@@ -782,6 +854,11 @@ bool VulkanOffscreenRenderer::Record(const DrawList& draws, VkImage color,
       record.transparent, record.triangles, record.pipeline_binds};
   vkCmdEndRendering(command_);
   WriteTimestamp(kResolveEnd);
+  if (preview != nullptr) {
+    previews_.Update(shadow_);
+    previews_.Record(command_, preview->view, preview_size_, shadow_);
+  }
+  WriteTimestamp(kPreviewsEnd);
 
   VkBufferImageCopy copy{};
   copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -816,13 +893,18 @@ bool VulkanOffscreenRenderer::Record(const DrawList& draws, VkImage color,
     // The slot leaves in SHADER_READ_ONLY_OPTIMAL, made visible to
     // consumers by the timeline signal their reads wait for (GPU handoff
     // policy §4, §5); a capture copies it on the way.
-    VkImageMemoryBarrier2 to_consumers = ImageBarrier(color,
-        VK_IMAGE_ASPECT_COLOR_BIT,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    const auto drawn_to_consumers = [](VkImage image) {
+      return ImageBarrier(image, VK_IMAGE_ASPECT_COLOR_BIT,
+          VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+          VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE,
+          VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    };
+    VkImageMemoryBarrier2 to_consumers[2] = {drawn_to_consumers(color)};
+    if (preview != nullptr) {
+      to_consumers[1] = drawn_to_consumers(preview->image);
+    }
     if (finish == Finish::Capture) {
       const VkImageMemoryBarrier2 to_transfer = color_to_transfer();
       dependency.imageMemoryBarrierCount = 1;
@@ -831,12 +913,12 @@ bool VulkanOffscreenRenderer::Record(const DrawList& draws, VkImage color,
       vkCmdCopyImageToBuffer(command_, color,
           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, capture_readback_.buffer, 1,
           &copy);
-      to_consumers.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-      to_consumers.srcAccessMask = VK_ACCESS_2_NONE;
-      to_consumers.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+      to_consumers[0].srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+      to_consumers[0].srcAccessMask = VK_ACCESS_2_NONE;
+      to_consumers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     }
-    dependency.imageMemoryBarrierCount = 1;
-    dependency.pImageMemoryBarriers = &to_consumers;
+    dependency.imageMemoryBarrierCount = preview != nullptr ? 2U : 1U;
+    dependency.pImageMemoryBarriers = to_consumers;
     vkCmdPipelineBarrier2(command_, &dependency);
   }
 
@@ -995,7 +1077,8 @@ void VulkanOffscreenRenderer::ReadTimestamps() {
   gpu.transparent = between(kOpaqueEnd, kTransparentEnd);
   gpu.resolve = between(kTransparentEnd, kResolveEnd);
   gpu.scene = between(kTargetReady, kResolveEnd);
-  gpu.copy = between(kResolveEnd, kFrameEnd);
+  gpu.shadow_previews = between(kResolveEnd, kPreviewsEnd);
+  gpu.copy = between(kPreviewsEnd, kFrameEnd);
 }
 
 bool VulkanOffscreenRenderer::EnsureTargets(std::uint32_t width,
@@ -1066,6 +1149,7 @@ void VulkanOffscreenRenderer::Destroy() {
       (void)WaitForCompletion(ignored);
     }
     ring_.Destroy();
+    previews_.Destroy();
     DestroyHostBuffer(device_, capture_readback_);
     shadow_.Destroy();
     meshes_.Destroy();
@@ -1088,10 +1172,10 @@ void VulkanOffscreenRenderer::Destroy() {
 
 std::unique_ptr<HandoffRenderer> vulkan_internal::CreateLentRenderer(
     const OffscreenDevice& device, const SceneShaders& shaders,
-    const RenderOptions& options, std::uint32_t slots, FrameStatus& status,
-    std::string& detail) {
+    const RenderOptions& options, const HandoffOptions& handoff,
+    FrameStatus& status, std::string& detail) {
   auto renderer = std::make_unique<VulkanOffscreenRenderer>();
-  status = renderer->Initialize(device, shaders, options, slots, detail);
+  status = renderer->Initialize(device, shaders, options, handoff, detail);
   if (status != FrameStatus::Pass) {
     return nullptr;
   }
@@ -1114,7 +1198,7 @@ std::unique_ptr<OffscreenRenderer> CreateOffscreenRenderer(
   status = renderer->CreateDevice(device, detail);
   if (status == FrameStatus::Pass) {
     status = renderer->Initialize(device, shaders, options,
-        HandoffOptions{}.slots, detail);
+        HandoffOptions{}, detail);
   }
   if (status != FrameStatus::Pass) {
     return nullptr;
