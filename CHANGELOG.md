@@ -12,8 +12,15 @@ version has a record in [docs/releases/](docs/releases/README.md).
 
 - `toon-kumihimo-vrm`, a Kumihimo host of live VRM avatars with springs, on
   the published `avatarVrmSession` package (GPU handoff policy §14, stage 1;
-  `kumihimo-vrm` intent, opt-in, never installed). The MMD host the policy
-  defines is not implemented yet. Renderer report 135 records the checks.
+  `kumihimo-vrm` intent, opt-in, never installed). Renderer report 135 records
+  the checks.
+
+- `toon-kumihimo-mmd`, the same for live MMD avatars with physics, on
+  `avatarMmdSession` (`kumihimo-mmd` intent), and `scripts/build_jolt_sdk.py`,
+  which builds the Jolt SDK it needs. Renderer report 136 records the checks.
+
+- `toon-kumihimo-host` no longer closes when the chosen morph weight is
+  outside 0 to 1, or when its text exceeds 4,096 characters.
 
 - `toon-kumihimo-host` passes the stage's `metersPerUnit` on, so outlines with
   a world width are right on stages not in metres.

@@ -40,6 +40,13 @@ cache = { TOON_ENABLE_HYDRA2 = { type = "BOOL", value = true }, TOON_ENABLE_KUMI
 [build.intents.kumihimo-vrm]
 cache = { TOON_ENABLE_HYDRA2 = { type = "BOOL", value = true }, TOON_ENABLE_KUMIHIMO = { type = "BOOL", value = true }, TOON_ENABLE_AVATAR_STATE = { type = "BOOL", value = true }, TOON_KUMIHIMO_VRM = { type = "BOOL", value = true } }
 
+# The Kumihimo host of live MMD avatars with physics (§14),
+# `toon-kumihimo-mmd`, beside `toon-kumihimo-host`. Needs `--profile usd`, its
+# session package (`pull_avatar_session.py mmd`, as above) and a Jolt SDK:
+# `python scripts/build_jolt_sdk.py --out build/jolt-sdk`.
+[build.intents.kumihimo-mmd]
+cache = { TOON_ENABLE_HYDRA2 = { type = "BOOL", value = true }, TOON_ENABLE_KUMIHIMO = { type = "BOOL", value = true }, TOON_ENABLE_AVATAR_STATE = { type = "BOOL", value = true }, TOON_KUMIHIMO_MMD = { type = "BOOL", value = true } }
+
 # The WebGPU viewport with the Hydra adapter, so `toon-viewport --backend
 # webgpu --usd <stage>` draws a USD stage through Dawn beside the Vulkan
 # session from the same tree: WebGPU stage 4's parity scenes and timings

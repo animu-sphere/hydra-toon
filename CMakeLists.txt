@@ -50,6 +50,9 @@ option(TOON_ENABLE_KUMIHIMO "Build the Kumihimo example host" OFF)
 # The same host playing a live VRM avatar (GPU handoff policy §14), on the
 # session package scripts/pull_avatar_session.py pulled. Never installed.
 option(TOON_KUMIHIMO_VRM "Build the Kumihimo host of live VRM avatars" OFF)
+# Live MMD avatars with physics, on their session package and the Jolt SDK of
+# scripts/build_jolt_sdk.py. The two packages cannot be used together.
+option(TOON_KUMIHIMO_MMD "Build the Kumihimo host of live MMD avatars" OFF)
 option(TOON_AVATAR_RUNTIME_PROVIDERS
   "Build the Hydra host check over real usd-avatar-runtime VRM providers" OFF)
 option(TOON_MMD_UV_PROVIDER_TEST
@@ -71,12 +74,19 @@ endif()
 if(TOON_VRM_RUNTIME_VIEWPORT AND NOT (TOON_ENABLE_HYDRA2 AND TOON_ENABLE_VIEWPORT AND TOON_ENABLE_AVATAR_STATE))
   message(FATAL_ERROR "TOON_VRM_RUNTIME_VIEWPORT requires Hydra, viewport and avatar state options")
 endif()
-if(TOON_KUMIHIMO_VRM)
+if(TOON_KUMIHIMO_VRM OR TOON_KUMIHIMO_MMD)
+  if(TOON_KUMIHIMO_VRM AND TOON_KUMIHIMO_MMD)
+    message(FATAL_ERROR "TOON_KUMIHIMO_VRM and TOON_KUMIHIMO_MMD need session packages that cannot be used together")
+  endif()
   if(NOT (TOON_ENABLE_HYDRA2 AND TOON_ENABLE_KUMIHIMO AND TOON_ENABLE_AVATAR_STATE))
-    message(FATAL_ERROR "TOON_KUMIHIMO_VRM requires Hydra, Kumihimo and avatar state options")
+    message(FATAL_ERROR "The Kumihimo hosts of live avatars require Hydra, Kumihimo and avatar state options")
   endif()
   include(ToonAvatarSession)
-  toon_use_avatar_session(vrm)
+  if(TOON_KUMIHIMO_VRM)
+    toon_use_avatar_session(vrm)
+  else()
+    toon_use_avatar_session(mmd)
+  endif()
 endif()
 if(TOON_MMD_UV_PROVIDER_TEST AND (NOT TOON_ENABLE_HYDRA2 OR NOT TOON_BUILD_TESTS))
   message(FATAL_ERROR "TOON_MMD_UV_PROVIDER_TEST requires TOON_ENABLE_HYDRA2 and TOON_BUILD_TESTS")

@@ -465,7 +465,15 @@ struct Panel::Names {
         avatar_error(r.state<std::string>("avatar_error", "")),
         avatar_rows(r.state<std::vector<ui::ViewRecord>>("avatar_rows", {})),
         avatar_runtime_rows(r.state<std::vector<ui::ViewRecord>>("avatar_runtime_rows", {})),
-        avatar_notes(r.state<std::vector<ui::ViewRecord>>("avatar_notes", {})) {
+        avatar_notes(r.state<std::vector<ui::ViewRecord>>("avatar_notes", {})),
+        morph_min(r.state<float>("morph_min", 0.0F)),
+        morph_max(r.state<float>("morph_max", 1.0F)),
+        avatar_physics(r.state<bool>("avatar_physics", false)),
+        avatar_admission_open(r.state<bool>("avatar_admission_open", Open(sections, false))),
+        avatar_admission(r.state<std::string>("avatar_admission", "")),
+        avatar_admission_notes(r.state<std::vector<ui::ViewRecord>>("avatar_admission_notes", {})),
+        avatar_noted(r.state<bool>("avatar_noted", false)),
+        avatar_admitted(r.state<bool>("avatar_admitted", false)) {
     for (const auto& name : MaterialStateNames()) {
       material_values.push_back(r.state<float>(name, 0.0F));
       material_drafts.push_back(r.state<kumihimo::TextEditState>(name + "_draft", Draft(r, 0.0F)));
@@ -547,6 +555,13 @@ struct Panel::Names {
   kumihimo::Signal<bool> avatar_live, avatar_open, avatar_runtime_open;
   kumihimo::Signal<std::string> avatar_play_label, avatar_error;
   kumihimo::Signal<std::vector<ui::ViewRecord>> avatar_rows, avatar_runtime_rows, avatar_notes;
+  // The weight Slider's range.
+  kumihimo::Signal<float> morph_min, morph_max;
+  // What the MMD physics changed or left inert to admit the model.
+  kumihimo::Signal<bool> avatar_physics, avatar_admission_open;
+  kumihimo::Signal<std::string> avatar_admission;
+  kumihimo::Signal<std::vector<ui::ViewRecord>> avatar_admission_notes;
+  kumihimo::Signal<bool> avatar_noted, avatar_admitted;
   std::vector<kumihimo::Signal<float>> material_values;
   std::vector<kumihimo::Signal<kumihimo::TextEditState>> material_drafts;
 };
@@ -1012,9 +1027,17 @@ void Panel::AvatarRecords(const Toon::viewport::AvatarRuntimeStatus* avatar, ui:
       Stat("state", "State", a.stopped ? "Stopped" : a.playing ? "Playing" : "Paused"),
       Stat("tick", "Tick", number(a.physics_steps)),
       Stat("time", "Time", Format("%.3f s", a.evaluation_seconds)),
-      Stat("clip", "Clip", Format("%.3f to %.3f s", a.clip_start, a.clip_end)),
-      Stat("springs", "Springs", a.secondary_motion ? "on" : "off"),
-      Stat("backlog", "Backlog", Format("%.3f s", a.pending_seconds))};
+  };
+  // `physics` marks every session with ticks; the VRM one says so itself.
+  // Each reports what it has: MMD's physics no clip range or backlog.
+  const bool mmd = a.physics && !a.vrm_session;
+  if (mmd) {
+    rows.push_back(Stat("bodies", "Bodies", number(a.bodies)));
+  } else {
+    rows.push_back(Stat("clip", "Clip", Format("%.3f to %.3f s", a.clip_start, a.clip_end)));
+    rows.push_back(Stat("springs", "Springs", a.secondary_motion ? "on" : "off"));
+    rows.push_back(Stat("backlog", "Backlog", Format("%.3f s", a.pending_seconds)));
+  }
   change.set(n.avatar_rows, std::move(rows));
   std::vector<ui::ViewRecord> runtime{
       Stat("avatar", "Avatar", a.avatar),
@@ -1035,19 +1058,33 @@ void Panel::AvatarRecords(const Toon::viewport::AvatarRuntimeStatus* avatar, ui:
       Stat("morphs", "Bound morphs", number(a.morphs)),
       Stat("materials", "Bound materials", number(a.materials)),
       Stat("mismatches", "Mismatches", number(a.mismatches.size()))};
+  if (mmd) runtime.push_back(Stat("uvs", "Bound UV meshes", number(a.uvs)));
   if (!a.look_at.empty()) {
     runtime.push_back(Stat("look-at", "LookAt", a.look_at));
     runtime.push_back(Stat("expressions", "Expressions", number(a.expressions)));
   }
   change.set(n.avatar_runtime_rows, std::move(runtime));
-  // Keyed by position: two entries may read the same.
+  // Keyed by position: two entries may read the same. Built only while their
+  // section is open, as a model can have hundreds.
   std::vector<ui::ViewRecord> notes;
   const auto note = [&](std::string text) {
     notes.push_back(Stat("note-" + std::to_string(notes.size()), "", std::move(text)));
   };
-  for (const auto& [subject, reason] : a.mismatches) note(subject + ": " + reason);
-  for (const auto& [code, count] : a.diagnostics) note(code + " (" + std::to_string(count) + ")");
-  change.set(n.avatar_notes, std::move(notes));
+  if (n.avatar_runtime_open.read()) {
+    for (const auto& [subject, reason] : a.mismatches) note(subject + ": " + reason);
+    for (const auto& [code, count] : a.diagnostics) note(code + " (" + std::to_string(count) + ")");
+    change.set(n.avatar_noted, !notes.empty());
+    change.set(n.avatar_notes, std::exchange(notes, {}));
+  }
+  change.set(n.avatar_physics, mmd);
+  if (!mmd || !n.avatar_admission_open.read()) return;
+  change.set(n.avatar_admission, "Normalized damping: " + number(a.damping_normalizations.size()) +
+                                     "; inert joints: " + number(a.inert_joints.size()));
+  for (const auto& record : a.damping_normalizations)
+    note(record.attribute + ": " + Format("%.9g to %.9g", record.original, record.coefficient));
+  for (const auto& path : a.inert_joints) note("Inert joint: " + path);
+  change.set(n.avatar_admitted, !notes.empty());
+  change.set(n.avatar_admission_notes, std::move(notes));
 }
 
 void Panel::SkeletonRecords(const std::vector<Toon::viewport::SkeletonDebug>* skeletons,
@@ -1168,7 +1205,12 @@ void Panel::MorphRecords(const Toon::FrameSnapshot* scene, ui::Change& change) {
       chosen->morph_weights_overridden ? "override active" : "following the scene"));
   change.set(n.morph_overridden, chosen->morph_weights_overridden);
   change.set(n.morph_slot, std::to_string(morph_slot_));
-  change.set(n.morph_weight, morph_weights_[morph_slot_]);
+  // Weights go beyond 0 to 1 in some motions, and a Slider refuses a value
+  // outside its range.
+  const float weight = morph_weights_[morph_slot_];
+  change.set(n.morph_min, std::min(0.0F, weight));
+  change.set(n.morph_max, std::max(1.0F, weight));
+  change.set(n.morph_weight, weight);
   change.set(n.morph_weight_label, Format("Weight %zu", morph_slot_));
   std::vector<ui::ViewRecord> rows;
   rows.reserve(count);
@@ -1218,7 +1260,11 @@ kumihimo::ProfilingSnapshot Panel::profile() const {
 }
 
 kumihimo::GlyphAtlasFrame Panel::Prepare(float scale, kumihimo::ImageHandle first) {
-  return Require(text_.Prepare(paint(), scale, first), "workspace glyph atlas rejected");
+  // Every section open over a large live model writes more than the default
+  // 4,096 characters, clipped ones included; exceeding the limit is an error.
+  kumihimo::GlyphAtlasLimits limits;
+  limits.glyphs = 65536;
+  return Require(text_.Prepare(paint(), scale, first, limits), "workspace glyph atlas rejected");
 }
 
 kumihimo::Rect Panel::bounds(const char* id) const {

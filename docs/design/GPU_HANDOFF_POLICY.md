@@ -411,4 +411,5 @@ passes it elapsed time, applies its results and shows its status.
 
 1. VRM: the intent, finding packages, the panel section and the host. Done:
    [report 135](../reports/renderer/135-2026-12-26-kumihimo-vrm.md).
-2. MMD: the Jolt script, the host and the physics admission list.
+2. MMD: the Jolt script, the host and the physics admission list. Done:
+   [report 136](../reports/renderer/136-2026-12-26-kumihimo-mmd.md).
