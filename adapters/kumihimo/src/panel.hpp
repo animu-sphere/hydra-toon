@@ -197,9 +197,10 @@ public:
   // What the scene pane needs from the renderer at `scale`: its content box
   // and the texels that cover it. Nothing while the pane has no area.
   [[nodiscard]] std::optional<kumihimo::ExternalTextureRequest> SceneRequest(float scale) const;
-  // Shows `image` in the scene pane, under its toolbar, from the next paint
+  // Shows the "scene" slot's image in the scene pane, with the diagnostics
+  // of its overlay over it and the toolbar above both, from the next paint
   // on; the host binds each frame's image before painting it.
-  void BindScene(kumihimo::ImageHandle image, kumihimo::TextureExtent extent);
+  void BindScene(kumihimo::ExternalTexture scene);
   [[nodiscard]] const kumihimo::UiDrawList& paint() const;
   // The runtime's profile of its updates, recorded only while on. Off by
   // default; it reads no clock while off.
@@ -212,10 +213,8 @@ public:
   // section is open or bones are shown), and what to draw over the scene.
   [[nodiscard]] bool wants_skeletons() const;
   [[nodiscard]] SkeletonView skeleton_view() const;
-  // Commands painted over the scene image, under the toolbar, clipped to the
-  // scene pane, from the next Prepare on; logical units.
-  void SetSceneOverlay(std::vector<kumihimo::DrawCommand> overlay);
-  // A text run in the label face at `origin` (its top left), for overlays.
+  // A text run in the label face at `origin` (its top left), for the scene's
+  // overlay.
   [[nodiscard]] std::optional<kumihimo::DrawGlyphRun> Label(
       std::string_view text, kumihimo::Point origin, kumihimo::Color color);
 
@@ -258,9 +257,10 @@ private:
   std::chrono::microseconds time_{0};
   PanelState state_;
   kumihimo::Size size_{};
-  // Morphs: the mesh the section edits, the weights the scene last showed it
-  // with and whether they were an override.
+  // Morphs: the mesh the section shows, the weight its Slider holds, the
+  // weights the scene last showed it with and the meshes overridden.
   std::optional<Toon::MeshId> morph_mesh_;
+  std::size_t morph_slot_ = 0;
   std::vector<float> morph_weights_;
   std::vector<Toon::MeshId> morph_overridden_;
   // Materials: the material the section shows, the values its MToon fields
@@ -270,13 +270,9 @@ private:
   std::vector<float> material_shown_;
   Toon::ToonMaterial material_base_;
   std::vector<Toon::MaterialId> material_overridden_;
-  // Skeleton: the paths the section lists, the one it shows and the
-  // overlay the host built.
-  std::vector<std::string> skeleton_paths_;
+  // Skeleton: the path of the one the section shows and its joints' names.
   std::optional<std::string> skeleton_;
   std::vector<std::string> joint_names_;
-  std::vector<kumihimo::DrawCommand> overlay_;
-  kumihimo::ImageHandle scene_image_{};
   SceneEdits edits_;
   // Brings the Skeleton section in line with `skeletons`.
   void SkeletonRecords(const std::vector<Toon::viewport::SkeletonDebug>* skeletons,

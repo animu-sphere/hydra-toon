@@ -128,6 +128,11 @@ kumihimo::TextEditState Draft(ui::Runtime& runtime, float value) {
       "key direction draft rejected");
 }
 
+// The last name of a joint's path: the sidebar has no room for the whole.
+std::string Leaf(const std::string& joint) {
+  return joint.substr(joint.rfind('/') + 1);
+}
+
 // Whether a section starts open: as the native viewport has it, or all of
 // them closed or open.
 bool Open(Sections sections, bool standard) {
@@ -330,9 +335,8 @@ struct Panel::Names {
         morph_meshes(r.state<std::vector<ui::ViewRecord>>("morph_meshes", {})),
         morph_selected(r.state<bool>("morph_selected", false)),
         morph_status(r.state<std::string>("morph_status", "")),
-        morph_slots(r.state<bool>("morph_slots", false)),
-        morph_slot(r.state<float>("morph_slot", 0.0F)),
-        morph_slot_max(r.state<float>("morph_slot_max", 1.0F)),
+        morph_mesh(r.state<std::string>("morph_mesh", "")),
+        morph_slot(r.state<std::string>("morph_slot", "0")),
         morph_weight(r.state<float>("morph_weight", 0.0F)),
         morph_weight_label(r.state<std::string>("morph_weight_label", "Weight 0")),
         morph_rows(r.state<std::vector<ui::ViewRecord>>("morph_rows", {})),
@@ -340,6 +344,7 @@ struct Panel::Names {
         morphs_overridden(r.state<bool>("morphs_overridden", false)),
         materials_open(r.state<bool>("materials_open", Open(sections, false))),
         material_list(r.state<std::vector<ui::ViewRecord>>("material_list", {})),
+        material(r.state<std::string>("material", "")),
         material_selected(r.state<bool>("material_selected", false)),
         material_editable(r.state<bool>("material_editable", false)),
         material_status(r.state<std::string>("material_status", "")),
@@ -357,15 +362,13 @@ struct Panel::Names {
         show_skeleton(r.state<bool>("show_skeleton", false)),
         joint_labels(r.state<bool>("joint_labels", false)),
         skeleton_list(r.state<std::vector<ui::ViewRecord>>("skeleton_list", {})),
+        skeleton(r.state<std::string>("skeleton", "")),
         skeleton_none(r.state<bool>("skeleton_none", true)),
         skeleton_selected(r.state<bool>("skeleton_selected", false)),
         skeleton_status(r.state<std::string>("skeleton_status", "")),
         skeleton_error(r.state<std::string>("skeleton_error", "")),
         joint_rows(r.state<std::vector<ui::ViewRecord>>("joint_rows", {})),
-        joint_slider(r.state<bool>("joint_slider", false)),
-        joint(r.state<float>("joint", 0.0F)),
-        joint_max(r.state<float>("joint_max", 1.0F)),
-        joint_label(r.state<std::string>("joint_label", "Highlight")),
+        joint(r.state<std::string>("joint", "")),
         materials_overridden(r.state<bool>("materials_overridden", false)) {
     for (const auto& name : MaterialStateNames()) {
       material_values.push_back(r.state<float>(name, 0.0F));
@@ -401,40 +404,40 @@ struct Panel::Names {
   kumihimo::Signal<bool> animation_open;
   kumihimo::Signal<float> time, speed;
   kumihimo::Signal<bool> loop;
-  // Morphs: the meshes with resident weights, the one the section edits,
-  // its weights and which one the Slider holds.
+  // Morphs: the meshes with resident weights, the key of the row chosen,
+  // that mesh's weights and the key of the one the Slider holds.
   kumihimo::Signal<bool> morphs_open;
   kumihimo::Signal<std::vector<ui::ViewRecord>> morph_meshes;
   kumihimo::Signal<bool> morph_selected;
   kumihimo::Signal<std::string> morph_status;
-  kumihimo::Signal<bool> morph_slots;
-  kumihimo::Signal<float> morph_slot, morph_slot_max, morph_weight;
+  kumihimo::Signal<std::string> morph_mesh, morph_slot;
+  kumihimo::Signal<float> morph_weight;
   kumihimo::Signal<std::string> morph_weight_label;
   kumihimo::Signal<std::vector<ui::ViewRecord>> morph_rows;
   kumihimo::Signal<bool> morph_overridden, morphs_overridden;
-  // Materials: the resident materials, the one the section shows, its
-  // description, and its MToon values with their drafts in table order.
+  // Materials: the resident materials, the key of the row chosen, that
+  // material's description, and its MToon values with their drafts in table order.
   kumihimo::Signal<bool> materials_open;
   kumihimo::Signal<std::vector<ui::ViewRecord>> material_list;
+  kumihimo::Signal<std::string> material;
   kumihimo::Signal<bool> material_selected, material_editable;
   kumihimo::Signal<std::string> material_status;
   kumihimo::Signal<std::vector<std::string>> material_lines;
   kumihimo::Signal<std::vector<ui::ViewRecord>> material_rows;
   kumihimo::Signal<bool> material_overridden, materials_overridden, morph_none, material_none;
-  // Skeleton: whether bones and labels are drawn, the skeletons, the one
-  // the section shows, its joints and the joint highlighted.
+  // Skeleton: whether bones and labels are drawn, the skeletons, the path of
+  // the row chosen, its joints and the key of the one highlighted.
   kumihimo::Signal<bool> skeleton_open, show_skeleton, joint_labels;
   // Timing: the CPU, GPU and Latency summaries.
   kumihimo::Signal<bool> timing_open;
   kumihimo::Signal<std::vector<ui::ViewRecord>> cpu_timing, gpu_timing, latency_timing;
   kumihimo::Signal<bool> gpu_timestamps;
   kumihimo::Signal<std::vector<ui::ViewRecord>> skeleton_list;
+  kumihimo::Signal<std::string> skeleton;
   kumihimo::Signal<bool> skeleton_none, skeleton_selected;
   kumihimo::Signal<std::string> skeleton_status, skeleton_error;
   kumihimo::Signal<std::vector<ui::ViewRecord>> joint_rows;
-  kumihimo::Signal<bool> joint_slider;
-  kumihimo::Signal<float> joint, joint_max;
-  kumihimo::Signal<std::string> joint_label;
+  kumihimo::Signal<std::string> joint;
   std::vector<kumihimo::Signal<float>> material_values;
   std::vector<kumihimo::Signal<kumihimo::TextEditState>> material_drafts;
 };
@@ -465,39 +468,11 @@ Panel::Panel(std::uint32_t samples, std::filesystem::path views, Sections sectio
   command("toon.seek_start", "Go to start", request(PanelAction::SeekStart));
   command("toon.step_back", "Step back", request(PanelAction::StepBack));
   command("toon.step_forward", "Step forward", request(PanelAction::StepForward));
-  // Morphs: choose a mesh, and release one override or all of them.
-  (void)Require(runtime_->command(ui::Command("toon.morph_select", "Edit mesh morphs")
-                    .parameter({.name = "mesh", .type = kumihimo::CommandParameterType::number,
-                        .minimum = 0.0})
-                    .run([this](ui::Change& change) {
-                      const auto& mesh = change.arguments().at("mesh");
-                      morph_mesh_ = static_cast<Toon::MeshId>(std::get<double>(mesh));
-                      change.set(names_->morph_slot, 0.0F);
-                    })),
-      "workspace command rejected");
+  // Morphs and materials: release the shown override, or all of them.
   (void)Require(runtime_->command(ui::Command("toon.morph_release", "Release morph override")
                     .enabled(names_->morph_overridden)
                     .run([this](ui::Change&) {
                       if (morph_mesh_) edits_.morphs.push_back({*morph_mesh_, std::nullopt});
-                    })),
-      "workspace command rejected");
-  (void)Require(runtime_->command(ui::Command("toon.skeleton_select", "Show skeleton")
-                    .parameter({.name = "index", .type = kumihimo::CommandParameterType::number,
-                        .minimum = 0.0})
-                    .run([this](ui::Change& change) {
-                      const auto index = static_cast<std::size_t>(
-                          std::get<double>(change.arguments().at("index")));
-                      if (index < skeleton_paths_.size()) skeleton_ = skeleton_paths_[index];
-                      change.set(names_->joint, 0.0F);
-                    })),
-      "workspace command rejected");
-  (void)Require(runtime_->command(ui::Command("toon.material_select", "Show material")
-                    .parameter({.name = "material", .type = kumihimo::CommandParameterType::number,
-                        .minimum = 0.0})
-                    .run([this](ui::Change& change) {
-                      material_ = static_cast<Toon::MaterialId>(
-                          std::get<double>(change.arguments().at("material")));
-                      material_shown_.clear();
                     })),
       "workspace command rejected");
   (void)Require(runtime_->command(ui::Command("toon.material_release", "Release material override")
@@ -699,23 +674,21 @@ std::vector<PanelAction> Panel::Dispatch(const kumihimo::InputEvent& event) {
   time_ = event.timestamp;
   const float shown = names_->time.read();
   const float weight = names_->morph_weight.read();
-  const float slot = names_->morph_slot.read();
   Take(runtime_->dispatch(event, source), "workspace input failed");
   // Only input moves the Slider between the host's updates.
   if (names_->time.read() != shown) requested_.push_back(PanelAction::Seek);
   // The weight Slider moved: override the mesh's weights with that one
-  // changed, as the native overlay's drag does.
-  if (morph_mesh_ && names_->morph_weight.read() != weight && names_->morph_slot.read() == slot) {
-    const auto index = static_cast<std::size_t>(slot);
-    if (index < morph_weights_.size()) {
-      auto weights = morph_weights_;
-      weights[index] = names_->morph_weight.read();
-      morph_weights_ = weights;
-      edits_.morphs.push_back({*morph_mesh_, std::move(weights)});
-    }
+  // changed, as the native overlay's drag does. A row chosen since the last
+  // Update is not shown yet, so nothing edits it.
+  if (morph_mesh_ && names_->morph_weight.read() != weight &&
+      names_->morph_mesh.read() == std::to_string(*morph_mesh_) &&
+      names_->morph_slot.read() == std::to_string(morph_slot_) && morph_slot_ < morph_weights_.size()) {
+    morph_weights_[morph_slot_] = names_->morph_weight.read();
+    edits_.morphs.push_back({*morph_mesh_, morph_weights_});
   }
   // A committed MToon value: override the material with the values shown.
-  if (material_ && material_editable_ && !material_shown_.empty()) {
+  if (material_ && material_editable_ && !material_shown_.empty() &&
+      names_->material.read() == std::to_string(*material_)) {
     std::vector<float> values;
     values.reserve(names_->material_values.size());
     for (const auto& value : names_->material_values) values.push_back(value.read());
@@ -758,21 +731,28 @@ double Panel::seek_time() const {
 
 void Panel::MaterialRecords(const Toon::FrameSnapshot* scene, ui::Change& change) {
   const auto& n = *names_;
+  const std::string key = n.material.read();
   std::vector<ui::ViewRecord> list;
   material_overridden_.clear();
   const Toon::MaterialSnapshot* chosen = nullptr;
   if (scene != nullptr) {
     for (const auto& material : scene->materials) {
       if (material.parameters_overridden) material_overridden_.push_back(material.id);
-      const bool selected = material_ == material.id;
-      if (selected) chosen = &material;
-      list.push_back({{"id", static_cast<double>(material.id)}, {"key", std::to_string(material.id)},
-          {"label", Format("Material %u (%s)%s", material.id, ModelName(material.material.model),
-                        material.parameters_overridden ? ", override" : "")},
-          {"selected", selected}});
+      auto id = std::to_string(material.id);
+      if (id == key) chosen = &material;
+      list.push_back({{"key", std::move(id)}, {"model", std::string(ModelName(material.material.model))},
+          {"state", std::string(material.parameters_overridden ? "override" : "scene")}});
     }
   }
-  if (chosen == nullptr) material_.reset();
+  // A material the scene no longer has leaves the section; a newly chosen
+  // one is shown with fresh drafts.
+  if (chosen == nullptr) {
+    material_.reset();
+    change.set(n.material, std::string());
+  } else if (material_ != chosen->id) {
+    material_ = chosen->id;
+    material_shown_.clear();
+  }
   change.set(n.material_none, list.empty());
   change.set(n.material_list, std::move(list));
   change.set(n.materials_overridden, !material_overridden_.empty());
@@ -844,45 +824,40 @@ void Panel::SkeletonRecords(const std::vector<Toon::viewport::SkeletonDebug>* sk
   // keeps what it last showed.
   if (skeletons == nullptr) return;
   std::vector<ui::ViewRecord> list;
-  skeleton_paths_.clear();
+  const std::string path = n.skeleton.read();
   const Toon::viewport::SkeletonDebug* chosen = nullptr;
   for (const auto& skeleton : *skeletons) {
-    const bool selected = skeleton_ == skeleton.path;
-    if (selected) chosen = &skeleton;
-    list.push_back({{"index", static_cast<double>(skeleton_paths_.size())},
-        {"key", std::to_string(skeleton_paths_.size())},
-        {"label", Format("%s (%zu joints)", skeleton.path.c_str(), skeleton.joints.size())},
-        {"selected", selected}});
-    skeleton_paths_.push_back(skeleton.path);
+    if (skeleton.path == path) chosen = &skeleton;
+    list.push_back({{"path", skeleton.path}, {"joints", std::to_string(skeleton.joints.size())}});
   }
-  if (chosen == nullptr) skeleton_.reset();
+  // No joint is highlighted until a row of the chosen skeleton is.
+  if (chosen == nullptr) {
+    skeleton_.reset();
+    change.set(n.skeleton, std::string());
+    change.set(n.joint, std::string());
+  } else if (skeleton_ != chosen->path) {
+    skeleton_ = chosen->path;
+    change.set(n.joint, std::string());
+  }
   change.set(n.skeleton_none, list.empty());
   change.set(n.skeleton_list, std::move(list));
   change.set(n.skeleton_selected, chosen != nullptr);
   joint_names_.clear();
   if (chosen == nullptr) return;
-  change.set(n.skeleton_status, Format("%s: %zu joints", chosen->path.c_str(), chosen->joints.size()));
+  change.set(n.skeleton_status, chosen->path + ": " + std::to_string(chosen->joints.size()) + " joints");
   change.set(n.skeleton_error, chosen->error);
   std::vector<ui::ViewRecord> rows;
   rows.reserve(chosen->joints.size());
   for (std::size_t index = 0; index < chosen->joints.size(); ++index) {
     const auto& joint = chosen->joints[index];
     const bool parented = joint.parent >= 0 && static_cast<std::size_t>(joint.parent) < chosen->joints.size();
-    rows.push_back({{"key", std::to_string(index)}, {"joint", joint.name},
-        {"parent", parented ? chosen->joints[static_cast<std::size_t>(joint.parent)].name : std::string("root")},
-        {"world", Format("%.3f %.3f %.3f", static_cast<double>(joint.world.x),
+    rows.push_back({{"key", std::to_string(index)}, {"joint", Leaf(joint.name)},
+        {"parent", parented ? Leaf(chosen->joints[static_cast<std::size_t>(joint.parent)].name) : std::string("root")},
+        {"world", Format("%.2f %.2f %.2f", static_cast<double>(joint.world.x),
                       static_cast<double>(joint.world.y), static_cast<double>(joint.world.z))}});
     joint_names_.push_back(joint.name);
   }
   change.set(n.joint_rows, std::move(rows));
-  const auto count = joint_names_.size();
-  change.set(n.joint_slider, count > 1);
-  change.set(n.joint_max, static_cast<float>(std::max<std::size_t>(count, 2) - 1));
-  if (count > 0) {
-    const auto at = std::min(static_cast<std::size_t>(std::max(0.0F, n.joint.read())), count - 1);
-    change.set(n.joint, static_cast<float>(at));
-    change.set(n.joint_label, "Highlight: " + joint_names_[at]);
-  }
 }
 
 bool Panel::wants_skeletons() const {
@@ -892,16 +867,14 @@ bool Panel::wants_skeletons() const {
 SkeletonView Panel::skeleton_view() const {
   const auto& n = *names_;
   SkeletonView view{n.show_skeleton.read(), n.joint_labels.read(), {}, {}};
-  const auto at = static_cast<std::size_t>(std::max(0.0F, n.joint.read()));
-  if (skeleton_ && at < joint_names_.size()) {
+  const std::string joint = n.joint.read();
+  if (!skeleton_ || n.skeleton.read() != *skeleton_) return view;
+  for (std::size_t index = 0; index < joint_names_.size(); ++index) {
+    if (joint != std::to_string(index)) continue;
     view.skeleton = *skeleton_;
-    view.joint = joint_names_[at];
+    view.joint = joint_names_[index];
   }
   return view;
-}
-
-void Panel::SetSceneOverlay(std::vector<kumihimo::DrawCommand> overlay) {
-  overlay_ = std::move(overlay);
 }
 
 std::optional<kumihimo::DrawGlyphRun> Panel::Label(
@@ -917,6 +890,7 @@ SceneEdits Panel::TakeEdits() {
 
 void Panel::MorphRecords(const Toon::FrameSnapshot* scene, ui::Change& change) {
   const auto& n = *names_;
+  const std::string key = n.morph_mesh.read();
   std::vector<ui::ViewRecord> meshes;
   morph_overridden_.clear();
   const Toon::MeshSnapshot* chosen = nullptr;
@@ -926,16 +900,21 @@ void Panel::MorphRecords(const Toon::FrameSnapshot* scene, ui::Change& change) {
           mesh.morph_weights->empty())
         continue;
       if (mesh.morph_weights_overridden) morph_overridden_.push_back(mesh.id);
-      const bool selected = morph_mesh_ == mesh.id;
-      if (selected) chosen = &mesh;
-      meshes.push_back({{"id", static_cast<double>(mesh.id)}, {"key", std::to_string(mesh.id)},
-          {"label", Format("Mesh %u (%zu weights)%s", mesh.id, mesh.morph_weights->size(),
-                        mesh.morph_weights_overridden ? ", override" : "")},
-          {"selected", selected}});
+      auto id = std::to_string(mesh.id);
+      if (id == key) chosen = &mesh;
+      meshes.push_back({{"key", std::move(id)}, {"weights", std::to_string(mesh.morph_weights->size())},
+          {"state", std::string(mesh.morph_weights_overridden ? "override" : "scene")}});
     }
   }
-  // A mesh the scene no longer has leaves the section.
-  if (chosen == nullptr) morph_mesh_.reset();
+  // A mesh the scene no longer has leaves the section; a newly chosen one
+  // starts at its first weight.
+  const bool fresh = chosen != nullptr && morph_mesh_ != chosen->id;
+  if (chosen == nullptr) {
+    morph_mesh_.reset();
+    change.set(n.morph_mesh, std::string());
+  } else {
+    morph_mesh_ = chosen->id;
+  }
   change.set(n.morph_none, meshes.empty());
   change.set(n.morph_meshes, std::move(meshes));
   change.set(n.morphs_overridden, !morph_overridden_.empty());
@@ -947,19 +926,21 @@ void Panel::MorphRecords(const Toon::FrameSnapshot* scene, ui::Change& change) {
   }
   morph_weights_ = *chosen->morph_weights;
   const auto count = morph_weights_.size();
-  const auto slot = std::min(static_cast<std::size_t>(std::max(0.0F, n.morph_slot.read())), count - 1);
+  const std::string slot = n.morph_slot.read();
+  morph_slot_ = 0;
+  for (std::size_t index = 0; !fresh && index < count; ++index) {
+    if (slot == std::to_string(index)) morph_slot_ = index;
+  }
   change.set(n.morph_status, Format("Mesh %u: %s", chosen->id,
       chosen->morph_weights_overridden ? "override active" : "following the scene"));
   change.set(n.morph_overridden, chosen->morph_weights_overridden);
-  change.set(n.morph_slots, count > 1);
-  change.set(n.morph_slot_max, static_cast<float>(std::max<std::size_t>(count, 2) - 1));
-  change.set(n.morph_slot, static_cast<float>(slot));
-  change.set(n.morph_weight, morph_weights_[slot]);
-  change.set(n.morph_weight_label, Format("Weight %zu", slot));
+  change.set(n.morph_slot, std::to_string(morph_slot_));
+  change.set(n.morph_weight, morph_weights_[morph_slot_]);
+  change.set(n.morph_weight_label, Format("Weight %zu", morph_slot_));
   std::vector<ui::ViewRecord> rows;
   rows.reserve(count);
   for (std::size_t index = 0; index < count; ++index)
-    rows.push_back({{"slot", static_cast<double>(index)}, {"name", Format("Weight %zu", index)},
+    rows.push_back({{"key", std::to_string(index)}, {"name", Format("Weight %zu", index)},
         {"value", Format("%.3f", static_cast<double>(morph_weights_[index]))}});
   change.set(n.morph_rows, std::move(rows));
 }
@@ -974,9 +955,8 @@ std::optional<kumihimo::ExternalTextureRequest> Panel::SceneRequest(float scale)
   return std::nullopt;
 }
 
-void Panel::BindScene(kumihimo::ImageHandle image, kumihimo::TextureExtent extent) {
-  scene_image_ = image;
-  Take(runtime_->bind_external_textures({{"scene", image, extent}}), "scene binding rejected");
+void Panel::BindScene(kumihimo::ExternalTexture scene) {
+  Take(runtime_->bind_external_textures({std::move(scene)}), "scene binding rejected");
 }
 
 const kumihimo::UiDrawList& Panel::paint() const {
@@ -997,23 +977,7 @@ kumihimo::ProfilingSnapshot Panel::profile() const {
 }
 
 kumihimo::GlyphAtlasFrame Panel::Prepare(float scale, kumihimo::ImageHandle first) {
-  if (overlay_.empty())
-    return Require(text_.Prepare(paint(), scale, first), "workspace glyph atlas rejected");
-  // The overlay goes right after the scene image, so the toolbar and
-  // anything else over the scene still paints over it.
-  kumihimo::UiDrawList list;
-  list.commands.reserve(paint().commands.size() + overlay_.size() + 2);
-  bool placed = false;
-  for (const auto& command : paint().commands) {
-    list.commands.push_back(command);
-    const auto* image = std::get_if<kumihimo::DrawImage>(&command);
-    if (placed || image == nullptr || image->image != scene_image_) continue;
-    list.commands.push_back(kumihimo::PushClip{image->rect});
-    list.commands.insert(list.commands.end(), overlay_.begin(), overlay_.end());
-    list.commands.push_back(kumihimo::PopClip{});
-    placed = true;
-  }
-  return Require(text_.Prepare(list, scale, first), "workspace glyph atlas rejected");
+  return Require(text_.Prepare(paint(), scale, first), "workspace glyph atlas rejected");
 }
 
 kumihimo::Rect Panel::bounds(const char* id) const {

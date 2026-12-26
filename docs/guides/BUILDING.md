@@ -719,7 +719,7 @@ and [98](../reports/renderer/98-2026-10-25-handoff-stage-2.md) record the
 baseline and the handoff beside it.
 
 The Kumihimo host of policy §9, `toon-kumihimo-host`, is built by its own
-intent, which fetches Kumihimo v0.10.0 at the pinned release commit:
+intent, which fetches Kumihimo v0.11.0 at the pinned release commit:
 
 ```sh
 ost build --profile lookdev --intent kumihimo-usd --jobs auto
@@ -766,14 +766,15 @@ sections:
   time code, speed and loop, and the Hydra sync count. A stage without an
   authored time range shows a note instead. The stage opens paused at its
   first time code.
-- **Morphs**: each mesh with resident morph weights. Choose one to set a
-  weight (an override that needs no Hydra sync) and release one mesh's or
+- **Morphs**: a table of the meshes with resident morph weights. Choose a
+  mesh, then one of its weights, to set that weight (an override that needs no Hydra sync) and release one mesh's or
   every override.
-- **Materials**: each resident material. An MToon material's colours and
+- **Materials**: a table of the resident materials. A chosen MToon material's colours and
   factors are edited, each a typed field committed with Enter; other models'
   values are listed.
 - **Skeleton**: draw the bones and joints over the scene, with joint labels.
-  Choose a skeleton to list its joints and move the highlight across them.
+  Choose a skeleton to list its joints, and a joint to highlight it in the
+  scene.
   Skeletons are read only while the section is open or the bones are drawn.
 - **Frame**: the frame-interval plot and frame timing.
 - **Timing**: the CPU, GPU and Latency tables of `toon-viewport` (mean, p95,
@@ -809,7 +810,7 @@ without rebuilding.
 | Section headers | Expand / collapse a section |
 | Radio options, checkboxes, sliders, colour picker, X/Y/Z fields, dropdown, Reset buttons | Change or reset the next frame's render settings |
 | Animation buttons, Time code and Speed sliders, Loop | Drive playback |
-| Mesh, material and skeleton buttons in their sections | Choose the entry the section edits or lists |
+| Rows of the mesh, weight, material, skeleton and joint tables: press, or arrows, Home / End and Enter | Choose the entry the section edits, lists or highlights |
 | Typing in a focused number field, Enter | Edit a value and commit it |
 | Reset toolbar button, or F | Reset the camera to the framed scene |
 | Toolbar + / - | Dolly in / out |
@@ -833,12 +834,11 @@ Inspector offset; the scrollbar does not page on track clicks.
 
 This remains an opt-in, non-installed GPU handoff host, not a replacement for
 `toon-viewport` or its ImGui controls. It does not have the avatar-runtime
-section or the shadow-view previews. Morphs and Materials edit one chosen
-entry at a time, and the Skeleton highlight moves by index rather than by
-clicking a joint, because Kumihimo views cannot yet edit or select entries of
-a list (#566). Texture transforms and MMD tints are not editable. Each frame's
-Inspector update grows with the sections open (about 0.5 ms all closed,
-1.6 ms all open; report 128). Space switches the path here rather than
+section or the shadow-view previews, and texture transforms are not editable.
+Report 129 lists [what is not ported](../reports/renderer/129-2026-12-26-kumihimo-v0110.md#what-is-not-ported)
+and what each item needs. Morphs and Materials edit one chosen entry at a
+time. Each frame's Inspector update grows with the sections open (about 0.5 ms
+all closed, 1.6 ms all open; report 129). Space switches the path here rather than
 playing. Scene editing, avatar runtime playback and localization are not part
 of this UI slice.
 
@@ -861,8 +861,9 @@ counts include both color and depth on the CPU path. `--width`, `--height` and
 `--samples` set the window and MSAA. `--sections closed|default|open` starts
 with every section closed, the usual ones open, or every section open, and
 the JSON adds the Inspector's update time and Kumihimo's per-stage profile.
-[Report 128](../reports/renderer/128-2026-12-25-kumihimo-v0100.md) records the
-current pin, Open File, Morphs, Materials, Skeleton and Timing and their
+[Report 129](../reports/renderer/129-2026-12-26-kumihimo-v0110.md) records the
+current pin, the selectable tables and the scene overlay;
+[report 128](../reports/renderer/128-2026-12-25-kumihimo-v0100.md) Open File, Morphs, Materials, Skeleton and Timing and their
 checks; [report 127](../reports/renderer/127-2026-12-22-kumihimo-v090.md) the
 scene binding, the palette and the Animation section;
 [report 126](../reports/renderer/126-2026-12-13-kumihimo-v080.md) the fonts and
