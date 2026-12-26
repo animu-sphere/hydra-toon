@@ -18,26 +18,11 @@
 #include "avatar_runtime.hpp"
 #include "telemetry.hpp"
 #include "playback.hpp"
+#include "scene_counts.hpp"
 #include "window.hpp"
 #include "skeleton_debug.hpp"
 
 namespace Toon::viewport {
-
-// What the last frame drew, as the Hydra host evidence counts it.
-struct SceneCounts {
-  std::size_t draws = 0;
-  std::size_t mtoon = 0;
-  std::size_t transparent = 0;
-  std::size_t outline = 0;
-  std::size_t mmd = 0;
-  std::size_t mmd_outline = 0;
-  std::size_t skinned = 0;
-  std::size_t authored_normals = 0;
-  std::size_t preview_materials = 0;
-  std::size_t mtoon_materials = 0;
-  std::size_t mmd_materials = 0;
-  std::size_t textures = 0;
-};
 
 // What reached the GPU, of each kind, as PresentStatistics counts it.
 struct UploadCounts {

@@ -5,6 +5,7 @@
 // input; the panel supplies their states, measurements and commands.
 #pragma once
 
+#include "scene_counts.hpp"
 #include "skeleton_debug.hpp"
 #include "telemetry.hpp"
 #include "text.hpp"
@@ -70,6 +71,7 @@ struct PanelState {
   // Draws of the last frame.
   std::size_t meshes = 0;
   std::size_t lights = 0;
+  Toon::viewport::SceneCounts counts;
   std::uint32_t outline_draws = 0;
   std::uint32_t shadow_caster_draws = 0;
   // Uploads by kind.
@@ -81,6 +83,8 @@ struct PanelState {
   std::uint32_t held = 0;
   std::uint64_t frames_handed_off = 0;
   std::uint64_t release_waits = 0;
+  std::uint32_t swapchain_recreates = 0;
+  std::uint32_t sample_changes = 0;
   bool validation = false;
   std::uint32_t validation_messages = 0;
   // The scene's evaluated values, which the Morphs section lists and edits;
@@ -264,10 +268,12 @@ private:
   std::vector<float> morph_weights_;
   std::vector<Toon::MeshId> morph_overridden_;
   // Materials: the material the section shows, the values its MToon fields
-  // last showed and the material they edit.
+  // last showed, the texture whose transform is among them and the material
+  // they edit.
   std::optional<Toon::MaterialId> material_;
   bool material_editable_ = false;
   std::vector<float> material_shown_;
+  std::size_t material_texture_ = 0;
   Toon::ToonMaterial material_base_;
   std::vector<Toon::MaterialId> material_overridden_;
   // Skeleton: the path of the one the section shows and its joints' names.

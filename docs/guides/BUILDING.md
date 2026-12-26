@@ -770,8 +770,9 @@ sections:
   mesh, then one of its weights, to set that weight (an override that needs no Hydra sync) and release one mesh's or
   every override.
 - **Materials**: a table of the resident materials. A chosen MToon material's colours and
-  factors are edited, each a typed field committed with Enter; other models'
-  values are listed.
+  factors are edited, each a typed field committed with Enter, as are the
+  offset, rotation and scale of the texture chosen in its texture table. Other
+  models' values are listed, with their textures and MMD's tints.
 - **Skeleton**: draw the bones and joints over the scene, with joint labels.
   Choose a skeleton to list its joints, and a joint to highlight it in the
   scene.
@@ -780,8 +781,8 @@ sections:
 - **Timing**: the CPU, GPU and Latency tables of `toon-viewport` (mean, p95,
   max and standard deviation over the last 1024 frames, refreshed every
   0.25 s) for the host's stages.
-- **Draws**, **Uploads** (last frame and session per kind) and **Session**
-  counters.
+- **Draws** (mesh parts and materials by shading model, among others),
+  **Uploads** (last frame and session per kind) and **Session** counters.
 
 The settings apply to the next frame's `DrawList`. A different MSAA count
 recreates the scene renderer at that count. A new time code syncs Hydra once
@@ -810,7 +811,7 @@ without rebuilding.
 | Section headers | Expand / collapse a section |
 | Radio options, checkboxes, sliders, colour picker, X/Y/Z fields, dropdown, Reset buttons | Change or reset the next frame's render settings |
 | Animation buttons, Time code and Speed sliders, Loop | Drive playback |
-| Rows of the mesh, weight, material, skeleton and joint tables: press, or arrows, Home / End and Enter | Choose the entry the section edits, lists or highlights |
+| Rows of the mesh, weight, material, texture, skeleton and joint tables: press, or arrows, Home / End and Enter | Choose the entry the section edits, lists or highlights |
 | Typing in a focused number field, Enter | Edit a value and commit it |
 | Reset toolbar button, or F | Reset the camera to the framed scene |
 | Toolbar + / - | Dolly in / out |
@@ -834,9 +835,9 @@ Inspector offset; the scrollbar does not page on track clicks.
 
 This remains an opt-in, non-installed GPU handoff host, not a replacement for
 `toon-viewport` or its ImGui controls. It does not have the avatar-runtime
-section or the shadow-view previews, and texture transforms are not editable.
-Report 129 lists [what is not ported](../reports/renderer/129-2026-12-26-kumihimo-v0110.md#what-is-not-ported)
-and what each item needs. Morphs and Materials edit one chosen entry at a
+section or the shadow-view previews. Report 129 lists [what is not ported](../reports/renderer/129-2026-12-26-kumihimo-v0110.md#what-is-not-ported)
+and what each item needs; [report 130](../reports/renderer/130-2026-12-26-kumihimo-small-ports.md)
+ports the first group. Morphs and Materials edit one chosen entry at a
 time. Each frame's Inspector update grows with the sections open (about 0.5 ms
 all closed, 1.6 ms all open; report 129). Space switches the path here rather than
 playing. Scene editing, avatar runtime playback and localization are not part

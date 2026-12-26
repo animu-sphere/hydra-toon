@@ -523,7 +523,7 @@ reference composite. It lends its device through
 extensions a presenting host adds (surface and swapchain). It opens stages
 through the viewport's `HydraScene` (`hydra_scene.cpp`, also for time, morph
 and material overrides and skeleton reads) and compiles the viewport's
-camera, playback, skeleton-debug and telemetry sources. Each frame renders a
+camera, playback, scene-count, skeleton-debug and telemetry sources. Each frame renders a
 handoff frame, binds its slot's view to `kumihimo::VulkanRenderer` as a
 premultiplied image, binds that image to the scene view's `scene` slot, which
 Kumihimo paints under the toolbar (the panel inserts the skeleton overlay

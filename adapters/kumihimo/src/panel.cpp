@@ -9,6 +9,7 @@
 #include <kumihimo/ui/view_source.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -183,12 +184,55 @@ constexpr MaterialField kMaterialFields[] = {
     {"edge_alpha", "Edge alpha", MaterialGroup::mmd, nullptr, [](Material& m) { return &m.mmd.edge_alpha; }},
 };
 
+// The textures a material samples, as the native overlay's MaterialTexture
+// lists them: those of every model, then MToon's own. MToon's section edits
+// the UV transform of the one chosen.
+struct MaterialTexture {
+  const char* key;
+  const char* label;
+  MaterialGroup group;
+  Toon::ToonTextureRef* (*ref)(Material&);
+};
+constexpr MaterialTexture kMaterialTextures[] = {
+    {"base", "Base", MaterialGroup::any, [](Material& m) { return &m.base_texture; }},
+    {"emission", "Emission", MaterialGroup::any, [](Material& m) { return &m.emissive_texture; }},
+    {"normal", "Normal", MaterialGroup::any, [](Material& m) { return &m.normal_texture; }},
+    {"shade", "Shade", MaterialGroup::mtoon, [](Material& m) { return &m.mtoon.shade_texture; }},
+    {"shift", "Shift", MaterialGroup::mtoon, [](Material& m) { return &m.mtoon.shading_shift_texture; }},
+    {"matcap", "MatCap", MaterialGroup::mtoon, [](Material& m) { return &m.mtoon.matcap_texture; }},
+    {"rim", "Rim", MaterialGroup::mtoon, [](Material& m) { return &m.mtoon.rim_multiply_texture; }},
+    {"outline_width", "Outline width", MaterialGroup::mtoon, [](Material& m) { return &m.mtoon.outline_width_texture; }},
+    {"uv_mask", "UV animation mask", MaterialGroup::mtoon,
+        [](Material& m) { return &m.mtoon.uv_animation_mask_texture; }},
+};
+
+// A texture's UV transform, and the states that hold the chosen one's.
+constexpr std::size_t kTransformValues = 5;
+constexpr const char* kTransformStates[kTransformValues] = {
+    "t_offset_u", "t_offset_v", "t_rotation", "t_scale_u", "t_scale_v"};
+std::array<float*, kTransformValues> Transform(Toon::ToonTextureRef& ref) {
+  return {&ref.offset.x, &ref.offset.y, &ref.rotation, &ref.scale.x, &ref.scale.y};
+}
+
+// The tints an MMD material morph evaluates to (material policy §11).
+struct MaterialTint {
+  const char* key;
+  const char* label;
+  Toon::ToonMaterial::MMD::TextureTint* (*tint)(Material&);
+};
+constexpr MaterialTint kMaterialTints[] = {
+    {"texture_tint", "Texture tint", [](Material& m) { return &m.mmd.texture_tint; }},
+    {"sphere_tint", "Sphere tint", [](Material& m) { return &m.mmd.sphere_tint; }},
+    {"toon_tint", "Toon tint", [](Material& m) { return &m.mmd.toon_tint; }},
+};
+
 float& Component(Toon::Float3& value, std::size_t index) {
   return index == 0 ? value.x : index == 1 ? value.y : value.z;
 }
 
 // The runtime states of the values MToon edits, in table order: one per
-// scalar and three per colour, each with its draft.
+// scalar and three per colour, then the chosen texture's transform, each with
+// its draft.
 std::vector<std::string> MaterialStateNames() {
   std::vector<std::string> names;
   for (const auto& field : kMaterialFields) {
@@ -199,11 +243,13 @@ std::vector<std::string> MaterialStateNames() {
       names.push_back(std::string("m_") + field.key);
     }
   }
+  names.insert(names.end(), std::begin(kTransformStates), std::end(kTransformStates));
   return names;
 }
 
-// The values those states hold for `material`, in the same order.
-std::vector<float> MaterialFloats(Material material) {
+// The values those states hold for `material` and its `texture`, in the same
+// order.
+std::vector<float> MaterialFloats(Material material, std::size_t texture) {
   std::vector<float> values;
   for (const auto& field : kMaterialFields) {
     if (field.group == MaterialGroup::mmd) continue;
@@ -214,10 +260,11 @@ std::vector<float> MaterialFloats(Material material) {
       values.push_back(*field.scalar(material));
     }
   }
+  for (const float* value : Transform(*kMaterialTextures[texture].ref(material))) values.push_back(*value);
   return values;
 }
 
-Material WithFloats(Material material, const std::vector<float>& values) {
+Material WithFloats(Material material, std::size_t texture, const std::vector<float>& values) {
   std::size_t at = 0;
   for (const auto& field : kMaterialFields) {
     if (field.group == MaterialGroup::mmd) continue;
@@ -228,7 +275,12 @@ Material WithFloats(Material material, const std::vector<float>& values) {
       *field.scalar(material) = values[at++];
     }
   }
+  for (float* value : Transform(*kMaterialTextures[texture].ref(material))) *value = values[at++];
   return material;
+}
+
+std::string TextureName(const Toon::ToonTextureRef& ref) {
+  return ref.texture == 0 ? std::string("none") : Format("Texture %u", ref.texture);
 }
 
 // A material's values as table rows, for a model the section does not edit.
@@ -247,6 +299,32 @@ std::vector<kumihimo::authoring::ViewRecord> MaterialRows(Material material) {
       value = Format("%.3f", static_cast<double>(*field.scalar(material)));
     }
     rows.push_back({{"key", std::string(field.key)}, {"name", std::string(field.label)}, {"value", value}});
+  }
+  const auto row = [&](std::string key, std::string name, std::string value) {
+    rows.push_back({{"key", std::move(key)}, {"name", std::move(name)}, {"value", std::move(value)}});
+  };
+  for (const auto& texture : kMaterialTextures) {
+    if (texture.group == MaterialGroup::mtoon) continue;
+    const auto& ref = *texture.ref(material);
+    const std::string key = std::string("texture_") + texture.key;
+    const std::string label = std::string(texture.label) + " texture";
+    row(key, label, TextureName(ref));
+    if (ref.texture == 0) continue;
+    row(key + "_offset", label + " offset", Format("%.3f %.3f", static_cast<double>(ref.offset.x),
+        static_cast<double>(ref.offset.y)));
+    row(key + "_rotation", label + " rotation", Format("%.3f", static_cast<double>(ref.rotation)));
+    row(key + "_scale", label + " scale", Format("%.3f %.3f", static_cast<double>(ref.scale.x),
+        static_cast<double>(ref.scale.y)));
+  }
+  if (material.model != Toon::ToonShadingModel::MMD) return rows;
+  for (const auto& tint : kMaterialTints) {
+    const auto& value = *tint.tint(material);
+    const auto vector = [](const Toon::Float4& v) {
+      return Format("%.2f %.2f %.2f %.2f", static_cast<double>(v.x), static_cast<double>(v.y),
+          static_cast<double>(v.z), static_cast<double>(v.w));
+    };
+    row(std::string(tint.key) + "_multiply", std::string(tint.label) + " multiply", vector(value.multiply));
+    row(std::string(tint.key) + "_add", std::string(tint.label) + " add", vector(value.add));
   }
   return rows;
 }
@@ -350,6 +428,8 @@ struct Panel::Names {
         material_status(r.state<std::string>("material_status", "")),
         material_lines(r.state<std::vector<std::string>>("material_lines", {})),
         material_rows(r.state<std::vector<ui::ViewRecord>>("material_rows", {})),
+        material_textures(r.state<std::vector<ui::ViewRecord>>("material_textures", {})),
+        material_texture(r.state<std::string>("material_texture", kMaterialTextures[0].key)),
         material_overridden(r.state<bool>("material_overridden", false)),
         morph_none(r.state<bool>("morph_none", true)),
         material_none(r.state<bool>("material_none", true)),
@@ -423,7 +503,8 @@ struct Panel::Names {
   kumihimo::Signal<bool> material_selected, material_editable;
   kumihimo::Signal<std::string> material_status;
   kumihimo::Signal<std::vector<std::string>> material_lines;
-  kumihimo::Signal<std::vector<ui::ViewRecord>> material_rows;
+  kumihimo::Signal<std::vector<ui::ViewRecord>> material_rows, material_textures;
+  kumihimo::Signal<std::string> material_texture;
   kumihimo::Signal<bool> material_overridden, materials_overridden, morph_none, material_none;
   // Skeleton: whether bones and labels are drawn, the skeletons, the path of
   // the row chosen, its joints and the key of the one highlighted.
@@ -570,6 +651,13 @@ void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
         Stat("memory", "Memory", Format("%.1f MiB", static_cast<double>(state.shadow_memory_bytes) / 1048576.0))});
     change.set(n.draw_rows, std::vector<ui::ViewRecord>{
         Stat("meshes", "Meshes", std::to_string(state.meshes)),
+        Stat("parts", "Mesh parts", std::to_string(state.counts.draws)),
+        Stat("mtoon", "MToon parts", std::to_string(state.counts.mtoon)),
+        Stat("mmd", "MMD parts", Format("%zu, %zu with an edge", state.counts.mmd, state.counts.mmd_outline)),
+        Stat("skinned", "Skinned parts", std::to_string(state.counts.skinned)),
+        Stat("materials", "Materials", Format("%zu MToon, %zu MMD, %zu preview", state.counts.mtoon_materials,
+                                           state.counts.mmd_materials, state.counts.preview_materials)),
+        Stat("textures", "Textures", std::to_string(state.counts.textures)),
         Stat("lights", "Scene lights", std::to_string(state.lights)),
         Stat("outlines", "Hull draws", std::to_string(state.outline_draws)),
         Stat("casters", "Shadow casters", std::to_string(state.shadow_caster_draws))});
@@ -584,6 +672,8 @@ void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
         Stat("pipelines", "Pipelines", std::to_string(state.pipelines_created)),
         Stat("slots", "Ring slots", Format("%u, %u held", state.slots, state.held)),
         Stat("handed-off", "Handed off", std::to_string(state.frames_handed_off)),
+        Stat("swapchains", "Swapchain recreates", std::to_string(state.swapchain_recreates)),
+        Stat("sample-changes", "Sample changes", std::to_string(state.sample_changes)),
         Stat("release-waits", "Release waits", std::to_string(state.release_waits)),
         Stat("validation", "Validation", Format("%s, %u message(s)", state.validation ? "on" : "off",
                                              state.validation_messages))});
@@ -688,14 +778,16 @@ std::vector<PanelAction> Panel::Dispatch(const kumihimo::InputEvent& event) {
   }
   // A committed MToon value: override the material with the values shown.
   if (material_ && material_editable_ && !material_shown_.empty() &&
-      names_->material.read() == std::to_string(*material_)) {
+      names_->material.read() == std::to_string(*material_) &&
+      names_->material_texture.read() == kMaterialTextures[material_texture_].key) {
     std::vector<float> values;
     values.reserve(names_->material_values.size());
     for (const auto& value : names_->material_values) values.push_back(value.read());
     if (values != material_shown_ &&
         std::all_of(values.begin(), values.end(), [](float x) { return std::isfinite(x); })) {
       material_shown_ = values;
-      edits_.materials.push_back({*material_, WithFloats(material_base_, values)});
+      material_base_ = WithFloats(material_base_, material_texture_, values);
+      edits_.materials.push_back({*material_, material_base_});
     }
   }
   Settle();
@@ -804,12 +896,25 @@ void Panel::MaterialRecords(const Toon::FrameSnapshot* scene, ui::Change& change
     return;
   }
   // MToon: a value the scene changed, or every value of a newly shown
-  // material, is set with a fresh draft; a value it kept keeps its draft.
+  // material or texture, is set with a fresh draft; a value it kept keeps its
+  // draft.
   material_base_ = values;
-  const auto scene_values = MaterialFloats(values);
+  std::vector<ui::ViewRecord> textures;
+  const std::string texture_key = n.material_texture.read();
+  std::size_t texture = 0;
+  for (std::size_t i = 0; i < std::size(kMaterialTextures); ++i) {
+    const auto& entry = kMaterialTextures[i];
+    if (texture_key == entry.key) texture = i;
+    textures.push_back({{"key", std::string(entry.key)}, {"name", std::string(entry.label)},
+        {"texture", TextureName(*entry.ref(material_base_))}});
+  }
+  change.set(n.material_textures, std::move(textures));
+  const bool other_texture = std::exchange(material_texture_, texture) != texture;
+  const auto scene_values = MaterialFloats(values, texture);
   const bool fresh = material_shown_.size() != scene_values.size();
   for (std::size_t i = 0; i < scene_values.size(); ++i) {
-    if (!fresh && scene_values[i] == material_shown_[i]) continue;
+    const bool transform = i >= scene_values.size() - kTransformValues;
+    if (!fresh && !(transform && other_texture) && scene_values[i] == material_shown_[i]) continue;
     change.set(n.material_values[i], scene_values[i]);
     change.set(n.material_drafts[i], Require(runtime_->text_edit_state(
         Format("%.3f", static_cast<double>(scene_values[i]))), "material draft rejected"));

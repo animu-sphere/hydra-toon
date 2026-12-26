@@ -90,54 +90,8 @@ std::uint32_t SamplesForKey(Toon::viewport::Key key) {
   }
 }
 
-// What the last frame drew, as the Hydra host evidence counts it: which
-// model each material selected, and how many draws selected MToon, blended,
-// added a hull, selected MMD, were skinned and drew authored normals.
-Toon::viewport::SceneCounts CountScene(const Toon::DrawList& draws) {
-  Toon::viewport::SceneCounts counts;
-  counts.textures = draws.textures.size();
-  for (const Toon::MaterialSnapshot& material : draws.materials) {
-    if (material.material.model == Toon::ToonShadingModel::PreviewSurface) {
-      ++counts.preview_materials;
-    } else if (material.material.model == Toon::ToonShadingModel::MToon) {
-      ++counts.mtoon_materials;
-    } else {
-      ++counts.mmd_materials;
-    }
-  }
-  // A draw is one part of a mesh its face subsets divide it into.
-  for (const Toon::MeshSnapshot& mesh : draws.draws) {
-    if (mesh.parts == nullptr) {
-      continue;
-    }
-    const std::size_t parts = mesh.parts->size();
-    counts.draws += parts;
-    counts.skinned += Toon::IsSkinned(mesh) ? parts : 0U;
-    counts.authored_normals += mesh.authored_normals ? parts : 0U;
-    for (const Toon::MeshPart& part : *mesh.parts) {
-      const auto material = std::lower_bound(draws.materials.begin(),
-          draws.materials.end(), part.material,
-          [](const Toon::MaterialSnapshot& entry, Toon::MaterialId id) {
-            return entry.id < id;
-          });
-      if (material != draws.materials.end() && material->id == part.material &&
-          material->material.model == Toon::ToonShadingModel::MMD) {
-        ++counts.mmd;
-        counts.mmd_outline +=
-            draws.outlines && Toon::HasOutline(material->material) ? 1U : 0U;
-      } else if (material != draws.materials.end() && material->id == part.material &&
-          material->material.model == Toon::ToonShadingModel::MToon) {
-        ++counts.mtoon;
-        counts.transparent += Toon::IsTransparent(material->material) ? 1U : 0U;
-        counts.outline += draws.outlines && Toon::HasOutline(material->material) ? 1U : 0U;
-      }
-    }
-  }
-  return counts;
-}
-
 std::string SceneSummary(const Toon::DrawList& draws) {
-  const Toon::viewport::SceneCounts counts = CountScene(draws);
+  const Toon::viewport::SceneCounts counts = Toon::viewport::CountScene(draws);
   std::ostringstream summary;
   summary << "draws=" << counts.draws << " draws_mtoon=" << counts.mtoon
           << " draws_transparent=" << counts.transparent
@@ -674,7 +628,7 @@ int RunViewport(int argc, char** argv) {
         shown.lights = draws.lights.size();
         shown.statistics = &session->statistics();
         shown.telemetry = &telemetry;
-        shown.counts = CountScene(draws);
+        shown.counts = Toon::viewport::CountScene(draws);
         shown.frame_uploads = frame_uploads;
         shown.uploads = Toon::viewport::UploadCounts::Of(session->statistics());
         shown.playback = playback;

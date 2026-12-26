@@ -961,6 +961,7 @@ private:
     Check(vkDeviceWaitIdle(device_), "vkDeviceWaitIdle");
     DestroySwapchain();
     CreateSwapchain();
+    ++panel_state_.swapchain_recreates;
     resized_ = false;
   }
 
@@ -1416,7 +1417,10 @@ private:
     // The Inspector's controls, applied as the native viewport applies its
     // overlay's: per-frame values of the draw list.
     const auto settings = panel_.settings();
-    if (settings.samples != samples_) RecreateSceneRenderer(settings.samples);
+    if (settings.samples != samples_) {
+      RecreateSceneRenderer(settings.samples);
+      ++panel_state_.sample_changes;
+    }
     playback_.SetSpeed(settings.playback_speed);
     playback_.SetLoop(settings.loop);
     result.background = settings.background;
@@ -1482,6 +1486,7 @@ private:
     panel_state_.shadow_memory_bytes = statistics.shadow_memory_bytes;
     panel_state_.meshes = draws_.draws.size();
     panel_state_.lights = draws_.lights.size();
+    panel_state_.counts = Toon::viewport::CountScene(draws_);
     panel_state_.outline_draws = statistics.outline_draws;
     panel_state_.shadow_caster_draws = statistics.shadow_caster_draws;
     // A renderer created again for a new MSAA count starts its counts at zero.
@@ -1779,10 +1784,12 @@ private:
     Require(!panel_.resizing() && panel_.sidebar_size() < sidebar,
         "native separator drag did not resize and release");
     compare("sidebar-dragged");
+    const std::uint32_t swapchains = panel_state_.swapchain_recreates;
     ResizeClient(arguments_.width * 3 / 4, arguments_.height * 3 / 4);
     const std::uint64_t before = generation_;
     compare("handoff-resized");
     passed = passed && generation_ != before;
+    Require(panel_state_.swapchain_recreates > swapchains, "the resize did not count a new swapchain");
     click_switch();
     Require(!handoff_, "the switch did not select the readback path");
     compare("readback");
@@ -1813,7 +1820,8 @@ private:
     compare("msaa-switched");
     click(("msaa-option-x" + std::to_string(initial_samples)).c_str());
     (void)Drawn(false);
-    Require(samples_ == initial_samples, "the MSAA option did not restore the sample count");
+    Require(samples_ == initial_samples && panel_state_.sample_changes == 2,
+        "the MSAA option did not restore the sample count, or its changes were not counted");
     compare("msaa-restored");
     // The Animation section's transport: wheel its Step button into view,
     // step to the next time code, which syncs Hydra once, compare that frame,
@@ -1864,6 +1872,9 @@ private:
     reveal("sections-header-materials", -1);
     click("sections-header-materials");
     Require(!snapshot_.materials.empty(), "the stage must have a resident material");
+    Require(panel_state_.counts.draws > 0 && panel_state_.counts.skinned > 0 &&
+                panel_state_.counts.preview_materials == snapshot_.materials.size(),
+        "the Draws section did not count the stage's skinned parts and materials");
     const std::string material_button = "materials-item-" + std::to_string(snapshot_.materials.front().id);
     reveal(material_button.c_str(), -1);
     click(material_button.c_str());
