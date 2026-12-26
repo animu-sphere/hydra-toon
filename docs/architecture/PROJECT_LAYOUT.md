@@ -69,7 +69,7 @@ placement rule; it does not say the component exists.
 | Vulkan backend | `backend/vulkan/` | `toon-render-vulkan` |
 | WebGPU backend | `backend/webgpu/` | `toon-render-webgpu` |
 | What both backends fill the same way: the C++ side of the shader contract (draw constants, the frame buffer's rows, each model's parameter record, shadow view records, the draw and material flags) and its writers (the frame's light rows, each model's slot from a material and its texture entries, view-from-object rows, UV transform rows, wrap-pair sampler indices, a mesh's parts and their fit) | `backend/shared/` | `toon-render-backend-shared` |
-| Slang shaders | `shaders/` at the root: `bindings/` (each backend's resource declarations, selected by `TOON_WEBGPU`), `common/` (skinning, the surface stage and lighting), `scene/` (unlit mesh, shadow casters), `preview/`, `mtoon/`, `mmd/`, `present/` (overlay, composite, and the Kumihimo host's checkerboard) and `webgpu/` (WebGPU-only modules). A compiled module keeps its basename; includes are relative to `shaders/` | — |
+| Slang shaders | `shaders/` at the root: `bindings/` (each backend's resource declarations, selected by `TOON_WEBGPU`), `common/` (skinning, the surface stage and lighting), `scene/` (unlit mesh, shadow casters), `preview/`, `mtoon/`, `mmd/`, `present/` (overlay, composite, the handoff's shadow previews, and the Kumihimo host's checkerboard) and `webgpu/` (WebGPU-only modules). A compiled module keeps its basename; includes are relative to `shaders/` | — |
 | Hydra prims, render pass, scene indices | `adapters/hydra2/src/` | `toon-hydra2-runtime` |
 | Public evaluated avatar state → renderer-private values | `adapters/fast/` | `toon-avatar-state` |
 | Viewport camera, debug controls, timing and statistics display, image capture | `adapters/viewport/src/` | `toon-viewport` |
@@ -470,7 +470,9 @@ travel as integers, as in `vulkan_present.hpp`. Its code lives in
 `backend/vulkan/vulkan_handoff.cpp` within `toon-render-vulkan`, with the
 product ring declared in the private `backend/vulkan/handoff_ring.hpp`; the
 offscreen renderer in `vulkan_backend.cpp` draws a handoff frame into a
-ring slot where a readback frame draws into its own target. A lent and
+ring slot where a readback frame draws into its own target. The shadow
+previews of policy §13 are drawn by the private
+`backend/vulkan/vulkan_shadow_preview.*`. A lent and
 an owned device initialize the same offscreen renderer: choosing and
 creating the device move out of its initialization, which receives a device
 either way, and destruction leaves what the host owns. The scene code,

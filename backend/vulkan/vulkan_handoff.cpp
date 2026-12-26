@@ -183,6 +183,7 @@ void ProductRing::Collect() {
 }
 
 void ProductRing::DestroySlot(ProductSlot& slot) {
+  DestroyDeviceImage(device_, slot.preview);
   DestroyDeviceImage(device_, slot.image);
   ++destroyed_;
 }
@@ -304,6 +305,11 @@ std::unique_ptr<HandoffRenderer> CreateHandoffRenderer(
     detail = "a product ring has two to four slots";
     return nullptr;
   }
+  if (handoff.shadow_preview_size < 128 || handoff.shadow_preview_size > 512) {
+    status = FrameStatus::Fail;
+    detail = "a shadow preview has 128 to 512 texels on a side";
+    return nullptr;
+  }
   if (!CheckLentDevice(device, detail)) {
     status = FrameStatus::Fail;
     return nullptr;
@@ -318,7 +324,7 @@ std::unique_ptr<HandoffRenderer> CreateHandoffRenderer(
   lent.queue_family = device.queue_family;
   lent.alpha_to_one = device.enabled.alpha_to_one && supported.alphaToOne == VK_TRUE;
   return vulkan_internal::CreateLentRenderer(lent, shaders, options,
-      handoff.slots, status, detail);
+      handoff, status, detail);
 #endif
 }
 

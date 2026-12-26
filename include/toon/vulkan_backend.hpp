@@ -55,6 +55,10 @@ struct SceneShaders {
   // Fullscreen premultiplied foreground compositor; presentation only.
   std::string composite_vertex;
   std::string composite_fragment;
+  // shadow_preview: a handoff renderer's pictures of the shadow views (GPU
+  // handoff policy §13), read when a host first asks for them.
+  std::string shadow_preview_vertex;
+  std::string shadow_preview_fragment;
 };
 
 // The shaders as the build and install trees lay them out: `<module>.vert.spv`
