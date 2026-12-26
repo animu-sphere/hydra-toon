@@ -10,6 +10,14 @@ version has a record in [docs/releases/](docs/releases/README.md).
 
 ### Changed
 
+- The Kumihimo hosts take `toon-viewport`'s mouse controls: left drag orbits,
+  middle or Shift+left drag pans and right drag dollies. Right drag orbited
+  before.
+
+- The Kumihimo hosts draw section headings, buttons and help text in Inter
+  instead of Kumihimo's placeholder face, which the title keeps, and indent the
+  contents of the Inspector's sections under their headings.
+
 - The Kumihimo hosts refresh the Inspector's measurements and lists ten times a
   second, and at once on input, instead of every frame. Renderer report 137
   records the cost before and after.

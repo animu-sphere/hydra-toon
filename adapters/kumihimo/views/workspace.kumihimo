@@ -882,7 +882,7 @@ view Workspace {
                                 }
                             }
                         }
-                        Text { id: "help"  style: Muted  text: "Right drag: orbit\nMiddle drag: pan\nWheel: zoom\nF: frame the scene\nR: reset view\n1 2 4 8: MSAA\nO: hide or show the UI\nP: capture the scene\nSpace: switch path" }
+                        Text { id: "help"  style: Muted  text: "Left drag: orbit\nMiddle or Shift+left drag: pan\nRight drag or wheel: zoom\nF: frame the scene\nR: reset view\n1 2 4 8: MSAA\nO: hide or show the UI\nP: capture the scene\nSpace: switch path" }
                     }
                     VerticalScrollbar {
                         id: "inspector-scrollbar"

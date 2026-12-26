@@ -13,6 +13,8 @@ constexpr float kPi = 3.14159265358979F;
 constexpr float kFieldOfView = 30.0F * kPi / 180.0F;
 constexpr float kOrbitPerPixel = 0.008F;
 constexpr float kDollyPerStep = 0.9F;
+// A right-button drag this far to the right dollies in by one wheel notch.
+constexpr double kPixelsPerDollyStep = 20.0;
 constexpr float kPitchLimit = 89.0F * kPi / 180.0F;
 
 Float3 Add(const Float3& a, const Float3& b) {
@@ -182,6 +184,41 @@ ToonView OrbitCamera::View(float aspect) const {
       0.0F, 0.0F, 2.0F * far_plane * near_plane / (near_plane - far_plane),
       0.0F};
   return view;
+}
+
+bool CameraDrag::Press(PointerButton button, bool shift, double x, double y) {
+  if (active() || button == PointerButton::None) return false;
+  button_ = button;
+  pan_ = button == PointerButton::Middle ||
+         (button == PointerButton::Left && shift);
+  x_ = x;
+  y_ = y;
+  return true;
+}
+
+bool CameraDrag::Release(PointerButton button) {
+  if (!active() || button != button_) return false;
+  Cancel();
+  return true;
+}
+
+void CameraDrag::Move(double x, double y, float height, OrbitCamera& camera) {
+  if (!active()) return;
+  const auto dx = static_cast<float>(x - x_);
+  const auto dy = static_cast<float>(y - y_);
+  x_ = x;
+  y_ = y;
+  if (pan_) {
+    camera.Pan(dx, dy, height);
+  } else if (button_ == PointerButton::Left) {
+    camera.Orbit(dx, dy);
+  } else {
+    camera.Dolly(static_cast<float>(dx / kPixelsPerDollyStep));
+  }
+}
+
+void CameraDrag::Cancel() {
+  button_ = PointerButton::None;
 }
 
 } // namespace Toon::viewport

@@ -10,6 +10,8 @@
 #include <string>
 #include <string_view>
 
+#include "pointer.hpp"
+
 #include <toon/vulkan_present.hpp>
 #include <toon/webgpu_present.hpp>
 
@@ -38,13 +40,6 @@ enum class Key {
   Digit2,
   Digit4,
   Digit8,
-};
-
-enum class PointerButton {
-  None,
-  Left,
-  Middle,
-  Right,
 };
 
 struct Event {
