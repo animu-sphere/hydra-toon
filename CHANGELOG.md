@@ -10,6 +10,10 @@ version has a record in [docs/releases/](docs/releases/README.md).
 
 ### Changed
 
+- The GPU handoff policy gains §13, accepted and not yet implemented: a host
+  can ask for a small picture of each shared shadow view, handed off in the
+  product's slot; the shadow map itself stays internal.
+
 - `toon-kumihimo-host` draws a checkerboard background with an alternate
   colour and a cell size, and takes `toon-viewport`'s keys: O hides the UI, P
   captures the scene, 1/2/4/8 set the MSAA count, R resets the camera and F

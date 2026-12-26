@@ -207,7 +207,9 @@ Ambient lights are never shadowed.
 - **Debug.** A material debug view of each receiver's visibility
   (`MaterialDebug::Shadow`: the mean over the lights that have a view, or
   MMD's self-shadow, 1 elsewhere) and a viewport preview of each view's
-  depth, neither writing material slots.
+  depth, neither writing material slots. A host with a UI of its own is
+  given that preview by
+  [GPU handoff policy §13](GPU_HANDOFF_POLICY.md#13-shadow-view-previews).
 
 ## 9. Stages
 

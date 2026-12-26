@@ -24,6 +24,9 @@ owner: hydra-toon
 > the Tessera host, [report 99](../reports/renderer/99-2026-10-25-handoff-stage-3.md);
 > and stage 4, the §10 evidence,
 > [report 100](../reports/renderer/100-2026-10-25-handoff-acceptance.md).
+>
+> §13, shadow view previews, was accepted on 2026-12-26 with HOST-Q4 to
+> HOST-Q6 (§11), after that milestone.
 
 ## 1. Purpose and decisions
 
@@ -224,6 +227,9 @@ reproducible), validation output, the §8 measurements, and the Kumihimo
 | HOST-Q1 | Ring depth: two slots (one rendering, one held) or three (a consumer may hold one while another is pending), and whether a host may choose | Settled 2026-10-25: three slots by default, so two consumers holding different slots leave one to render into; a host may ask for two to four when it creates the renderer, two suiting a single consumer that wants the memory back |
 | HOST-Q2 | How premultiplied alpha meets Tessera's straight-alpha image pipeline: a per-image premultiplied flag in Tessera, or a conversion pass in the Tessera host | Settled 2026-10-25: Tessera gains a per-image premultiplied option on `bind_image`, blending such an image as premultiplied, through a change in Tessera's repository. The host binds the product as it is, without a conversion pass whose unpremultiplication would lose 8-bit precision at low alpha and bleed at edges, so its frames stay comparable with the reference consumer |
 | HOST-Q3 | Where the Tessera host lives: an example in this repository behind an opt-in intent with a pinned Tessera, or an example in Tessera's repository consuming a published `toon` package | Settled 2026-10-25: an example in this repository behind its own opt-in intent, with Tessera pinned to a commit. The handoff API ships first in v0.8.0, so a host consuming a published `toon` package could not be part of this milestone's acceptance |
+| HOST-Q4 | Whether shadow previews travel with the product's slot or have a ring and descriptor of their own | Settled 2026-12-26: with the slot (§13), so one wait and one release cover both and they always show the same frame. A ring of their own would let a consumer hold a preview without its product, which no consumer asks for |
+| HOST-Q5 | The preview's size, and who chooses it | Settled 2026-12-26: 256 texels on a side of each view, or 128 to 512 as the host asks when it creates the renderer; fixed for the renderer's life, so a slot's image is never replaced while the slot lives |
+| HOST-Q6 | Which depth the grey shows | Settled 2026-12-26: the stored depth, as the viewport's preview shows it. A spot light's perspective depth then lies mostly near white; making it linear would be a change to both previews together |
 
 ## 12. Outside this policy
 
@@ -232,3 +238,108 @@ to Direct3D 11 shared handles, Spout, OpenGL memory objects); Hgi interop and
 a zero-copy `hdToon` AOV; queue-family ownership transfer; depth, normal or
 identity AOV handoff; consumers on other devices; Linux. Each becomes its own
 integration when a consumer asks for it, reusing §4–§7's meanings.
+
+## 13. Shadow view previews
+
+A debug picture of each shared shadow view
+([shadow policy §8](SHADOW_POLICY.md#8-fast-path-cost-and-evidence)) for a
+host that draws its own UI. The standalone viewport needs no contract for
+its preview: its overlay is drawn by the renderer, which samples the shadow
+map's layers in the same frame (`kOverlayShadowView`). A host's UI is drawn
+by another renderer, after the frame, so it must be given an image.
+
+**Decision, 2026-12-26: hand off a picture, not the shadow map.** The renderer
+draws the views into a small colour image, and that image follows the
+product's rules (§4, §5). The shadow map itself stays internal:
+
+- It is one image, not a ring. The next frame draws over it, so a consumer
+  holding it would block the renderer or read another frame's depth.
+- It is a D32 array whose resolution and layers change with the settings
+  and the lights ([shadow policy §5](SHADOW_POLICY.md#5-views-and-resources)).
+  Handing it off would make that layout public, and a UI renderer that
+  samples 2D colour images could not show it without a pass of its own.
+
+### Image
+
+- **Tiles.** One `R8G8B8A8_UNORM` image per slot, of two by two square
+  tiles, one for each of the four views a frame can have
+  (`kShadowViewCapacity`). View *i* is in column *i* mod 2, row *i* div 2,
+  counted from the top left. One image is one binding for the host, which
+  shows a tile by its source rectangle.
+- **Contents.** Grey is the view's depth, 0 nearest the light and 1 at the
+  far side, stored as a linear value with alpha 1, so the product's
+  interpretation (§6) holds for it too. Each texel takes the nearest texel
+  of the shadow map, unfiltered. The view's up is at the top of its tile;
+  the host flips nothing. On an sRGB target it looks as the viewport's
+  preview does on one. A tile without a view is transparent black.
+- **Not a depth product.** Eight bits of grey are for looking at. Depth
+  handoff stays outside this policy (§12).
+
+### Request and lifetime
+
+- **Off by default, switched per frame.** The host turns previews on and
+  off between render calls, for example with the section that shows them.
+  While off, the renderer records no pass for them. A slot's preview image
+  is created the first time a frame draws previews into that slot, and lives
+  until the slot is destroyed. A host that never asks allocates nothing.
+- **Same slot, same synchronization.** The preview has no semaphore, value,
+  acquisition or release of its own. The frame's value covers both images,
+  and a consumer's release value must follow its last read of either. Resize,
+  held slots, several consumers and device loss follow from §5 and §7.
+- **Layout.** `SHADER_READ_ONLY_OPTIMAL` when handed off, as the product;
+  consumers never transition it.
+- **Pass.** Drawn after the scene pass and before the slot's final
+  transition, in the frame's own command buffer. Its image is made an
+  attachment in the same barrier as the product, so the wait for the slot's
+  consumers stays one wait. Its GPU time is a part of `OffscreenGpuTimes` of
+  its own, and the parts still add up to the frame.
+- **Device.** It needs no feature, format or extension beyond §2's.
+
+### Descriptor
+
+`HandoffImage` gains:
+
+| Field | Value |
+| --- | --- |
+| Resource | Encoded preview `VkImage` and `VkImageView`, or 0 when the frame drew none; the texels on a side of a tile |
+| Views | How many tiles are drawn and, for each, its light's `LightId` (0 for the fallback key), whether it is perspective and its depth range in scene units, as the core's `ShadowView` has them |
+
+The format, layout, queue family, semaphore, value, slot and generation are
+the product's. A frame that draws no shadow view hands off no preview, even
+when previews are on.
+
+### Cost
+
+At 256 texels a tile, the image is 512 × 512, 1 MiB of texels a slot and
+3 MiB for the default ring. The pass draws at most four small quads. Both the
+memory and the GPU time are measured with previews on, and the frame with
+previews off must cost what it does today.
+
+### Consumers and fallback
+
+- **Kumihimo host.** Binds each slot's preview beside its product and shows
+  each tile through an `ExternalTextureView` in its Shadow views section,
+  requesting previews only while the section is open and the UI shown. As
+  Kumihimo v0.11.0's `ExternalTexture` takes a source rectangle, no change to
+  Kumihimo is expected.
+- **Readback path.** `ColorProduct` gains no preview. The host's section says
+  that the images need the GPU handoff.
+- **Unchanged.** The viewport keeps its overlay preview on both backends.
+  `hdToon` and WebGPU's offscreen renderer have none.
+
+### Evidence
+
+- A fixture of planes at known depths, under one and several lights
+  (directional and spot): each tile's grey equals the depth the core's
+  `ShadowView` projects, within one 8-bit step, with the right side up and the
+  right light named.
+- The product is byte-identical with previews on and off.
+- Previews switched on and off, with held slots, resize, another shadow
+  resolution and a changing number of lights, under validation and
+  synchronization validation with no messages.
+- The Kumihimo host's section inspected beside the viewport's on one avatar.
+
+### Stages
+
+1. The renderer: the pass, the descriptor and the reference consumer's checks.
+2. The Kumihimo host's section, its smoke and the measurements.
