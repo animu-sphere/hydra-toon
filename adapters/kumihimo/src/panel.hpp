@@ -41,6 +41,9 @@ struct UploadCount {
 
 // What the Inspector shows; the host fills it each frame.
 struct PanelState {
+  // Whether to bring measurements and lists of evaluated values up to date.
+  // Off, they keep what they show until the next update after input.
+  bool refresh = true;
   std::string scene;
   // Why the last Open File failed; empty after a stage opened.
   std::string open_error;
@@ -285,6 +288,11 @@ private:
   std::vector<PanelAction> requested_;
   std::deque<double> intervals_;
   std::uint64_t timing_revision_ = 0;
+  // Input arrived since the last Update.
+  bool touched_ = true;
+  // The runtime's notes the panel last listed.
+  std::vector<std::pair<std::string, std::string>> shown_mismatches_;
+  std::vector<std::pair<std::string, std::uint64_t>> shown_diagnostics_;
   std::optional<kumihimo::Point> pointer_;
   // The last dispatched event's time, for the panel's own cancel events.
   std::chrono::microseconds time_{0};
@@ -312,7 +320,11 @@ private:
   std::vector<std::string> joint_names_;
   SceneEdits edits_;
   // Brings the live avatar's sections in line with `avatar`.
-  void AvatarRecords(const Toon::viewport::AvatarRuntimeStatus* avatar, kumihimo::authoring::Change& change);
+  void AvatarRecords(const Toon::viewport::AvatarRuntimeStatus* avatar, bool refresh,
+      kumihimo::authoring::Change& change);
+  // The measurements and lists of values, shown when `refresh` or input asks.
+  void MeasurementRecords(const PanelState& state, double mean, double p99,
+      kumihimo::authoring::Change& change);
   // Brings the Skeleton section in line with `skeletons`.
   void SkeletonRecords(const std::vector<Toon::viewport::SkeletonDebug>* skeletons,
       kumihimo::authoring::Change& change);

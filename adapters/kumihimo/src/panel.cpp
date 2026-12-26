@@ -670,6 +670,9 @@ void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
   const double p99 = sorted.empty() ? 0.0
       : sorted[std::min(sorted.size() - 1, static_cast<std::size_t>(0.99 * static_cast<double>(sorted.size())))];
 
+  // Measurements change every frame, and each change composes the workspace
+  // again, so the host says when to show them; input shows them at once.
+  const bool refresh = std::exchange(touched_, false) || state.refresh;
   const float handle = std::min(8.0F, viewport.width * 0.05F);
   const float available = std::max(0.0F, viewport.width - handle);
   Take(runtime_->update([&](ui::Change& change) {
@@ -680,22 +683,6 @@ void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
     change.set(n.device, state.device);
     change.set(n.mode, Format("%u x %u  %ux MSAA", state.width, state.height, state.samples));
     change.set(n.path, std::string(state.handoff ? "GPU handoff" : "CPU readback"));
-    // The native overlay's frame line, always in view.
-    change.set(n.summary, Format("Frame %llu  %.2f ms  %.0f fps",
-        static_cast<unsigned long long>(state.frame), mean, mean > 0 ? 1000.0 / mean : 0.0));
-    change.set(n.frame_rows, std::vector<ui::ViewRecord>{
-        Stat("frame", "Frame", std::to_string(state.frame)),
-        Stat("interval", "Host frame", Format("%.2f ms  %.0f fps", mean, mean > 0 ? 1000.0 / mean : 0.0)),
-        Stat("p99", "Host p99", Format("%.2f ms", p99)),
-        Stat("render", "Render call", Format("%.2f ms", state.render_ms)),
-        Stat("gpu", "GPU", state.gpu_timing ? Format("%.2f ms", state.gpu_ms) : std::string("no timestamps")),
-        Stat("readback", "Readback", Format("%llu bytes", static_cast<unsigned long long>(state.readback_bytes))),
-        Stat("ring", "Ring generation", std::to_string(state.generation))});
-    change.set(n.shadow_rows, std::vector<ui::ViewRecord>{
-        Stat("views", "Views", Format("%u, %u lights without one", state.shadow_views, state.shadow_unviewed)),
-        Stat("texels", "Texels", Format("%u x %u, %u layers", state.shadow_resolution,
-                                     state.shadow_resolution, state.shadow_layers)),
-        Stat("memory", "Memory", Format("%.1f MiB", static_cast<double>(state.shadow_memory_bytes) / 1048576.0))});
     std::vector<ui::ViewRecord> tiles;
     for (std::size_t view = 0; view < state.shadow_tiles.size(); ++view) {
       const auto& shown = state.shadow_tiles[view];
@@ -707,42 +694,6 @@ void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
     change.set(n.shadow_tiles, std::move(tiles));
     change.set(n.shadow_note, std::string(!state.handoff && state.shadow_views > 0
         ? "The views' images need the GPU handoff" : ""));
-    change.set(n.draw_rows, std::vector<ui::ViewRecord>{
-        Stat("meshes", "Meshes", std::to_string(state.meshes)),
-        Stat("parts", "Mesh parts", std::to_string(state.counts.draws)),
-        Stat("mtoon", "MToon parts", std::to_string(state.counts.mtoon)),
-        Stat("mmd", "MMD parts", Format("%zu, %zu with an edge", state.counts.mmd, state.counts.mmd_outline)),
-        Stat("skinned", "Skinned parts", std::to_string(state.counts.skinned)),
-        Stat("materials", "Materials", Format("%zu MToon, %zu MMD, %zu preview", state.counts.mtoon_materials,
-                                           state.counts.mmd_materials, state.counts.preview_materials)),
-        Stat("textures", "Textures", std::to_string(state.counts.textures)),
-        Stat("lights", "Scene lights", std::to_string(state.lights)),
-        Stat("calls", "Draw calls", std::to_string(state.draws.unlit + state.draws.outline +
-                                                   state.draws.opaque + state.draws.transparent)),
-        Stat("unlit", "Unlit draws", std::to_string(state.draws.unlit)),
-        Stat("outline", "Outline draws", std::to_string(state.draws.outline)),
-        Stat("opaque", "Opaque draws", std::to_string(state.draws.opaque)),
-        Stat("transparent", "Transparent draws", std::to_string(state.draws.transparent)),
-        Stat("triangles", "Triangles", std::to_string(state.draws.triangles)),
-        Stat("binds", "Pipeline binds", std::to_string(state.draws.pipeline_binds)),
-        Stat("outlines", "Hull draws", std::to_string(state.outline_draws)),
-        Stat("casters", "Shadow casters", std::to_string(state.shadow_caster_draws))});
-    change.set(n.upload_rows, std::vector<ui::ViewRecord>{
-        Count("topology", "topology", state.topology), Count("points", "points", state.points),
-        Count("materials", "materials", state.materials), Count("textures", "textures", state.textures),
-        Count("skins", "skins", state.skins), Count("poses", "poses", state.poses),
-        Count("morphs", "morph targets", state.morphs),
-        Count("morph-weights", "morph weights", state.morph_weights)});
-    change.set(n.session_rows, std::vector<ui::ViewRecord>{
-        Stat("frames", "Frames rendered", std::to_string(state.frames_rendered)),
-        Stat("pipelines", "Pipelines", std::to_string(state.pipelines_created)),
-        Stat("slots", "Ring slots", Format("%u, %u held", state.slots, state.held)),
-        Stat("handed-off", "Handed off", std::to_string(state.frames_handed_off)),
-        Stat("swapchains", "Swapchain recreates", std::to_string(state.swapchain_recreates)),
-        Stat("sample-changes", "Sample changes", std::to_string(state.sample_changes)),
-        Stat("release-waits", "Release waits", std::to_string(state.release_waits)),
-        Stat("validation", "Validation", Format("%s, %u message(s)", state.validation ? "on" : "off",
-                                             state.validation_messages))});
     change.set(n.gpu_timestamps, state.gpu_timing);
     if (state.timing_revision != timing_revision_) {
       timing_revision_ = state.timing_revision;
@@ -750,9 +701,6 @@ void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
       change.set(n.gpu_timing, TimingRecords(state.gpu_timing_rows));
       change.set(n.latency_timing, TimingRecords(state.latency_timing));
     }
-    ui::PlotSeries interval{"interval", "Host frame", {}, {0.45F, 0.7F, 1.0F, 1.0F}};
-    for (const double value : intervals_) interval.values.emplace_back(value);
-    change.set(n.frame_series, std::vector<ui::PlotSeries>{std::move(interval)});
     // The time code Slider is continuous: it shows the exact time over a
     // range of up to its 1000000 whole-code stops, ending between them or not.
     const double codes = state.end - state.start;
@@ -766,10 +714,8 @@ void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
     change.set(n.time_line, Format("%.3f of %g to %g, %g codes/s", state.time, state.start,
         state.end, state.codes_per_second));
     change.set(n.syncs, Format("Hydra syncs: %llu", static_cast<unsigned long long>(state.hydra_syncs)));
-    MorphRecords(state.scene_values, change);
-    MaterialRecords(state.scene_values, change);
-    SkeletonRecords(state.skeletons, change);
-    AvatarRecords(state.avatar, change);
+    if (refresh) MeasurementRecords(state, mean, p99, change);
+    AvatarRecords(state.avatar, refresh, change);
     change.set(n.handle, handle);
     change.set(n.min_inspector, std::min(176.0F, available * 0.55F));
     change.set(n.min_scene, std::min(96.0F, available * 0.45F));
@@ -786,6 +732,69 @@ void Panel::Update(const PanelState& state, kumihimo::Size viewport) {
     size_ = viewport;
   }
   Settle();
+}
+
+void Panel::MeasurementRecords(const PanelState& state, double mean, double p99, ui::Change& change) {
+  const auto& n = *names_;
+  // The native overlay's frame line, always in view.
+  change.set(n.summary, Format("Frame %llu  %.2f ms  %.0f fps",
+      static_cast<unsigned long long>(state.frame), mean, mean > 0 ? 1000.0 / mean : 0.0));
+  change.set(n.frame_rows, std::vector<ui::ViewRecord>{
+      Stat("frame", "Frame", std::to_string(state.frame)),
+      Stat("interval", "Host frame", Format("%.2f ms  %.0f fps", mean, mean > 0 ? 1000.0 / mean : 0.0)),
+      Stat("p99", "Host p99", Format("%.2f ms", p99)),
+      Stat("render", "Render call", Format("%.2f ms", state.render_ms)),
+      Stat("gpu", "GPU", state.gpu_timing ? Format("%.2f ms", state.gpu_ms) : std::string("no timestamps")),
+      Stat("readback", "Readback", Format("%llu bytes", static_cast<unsigned long long>(state.readback_bytes))),
+      Stat("ring", "Ring generation", std::to_string(state.generation))});
+  change.set(n.shadow_rows, std::vector<ui::ViewRecord>{
+      Stat("views", "Views", Format("%u, %u lights without one", state.shadow_views, state.shadow_unviewed)),
+      Stat("texels", "Texels", Format("%u x %u, %u layers", state.shadow_resolution,
+                                   state.shadow_resolution, state.shadow_layers)),
+      Stat("memory", "Memory", Format("%.1f MiB", static_cast<double>(state.shadow_memory_bytes) / 1048576.0))});
+  change.set(n.draw_rows, std::vector<ui::ViewRecord>{
+      Stat("meshes", "Meshes", std::to_string(state.meshes)),
+      Stat("parts", "Mesh parts", std::to_string(state.counts.draws)),
+      Stat("mtoon", "MToon parts", std::to_string(state.counts.mtoon)),
+      Stat("mmd", "MMD parts", Format("%zu, %zu with an edge", state.counts.mmd, state.counts.mmd_outline)),
+      Stat("skinned", "Skinned parts", std::to_string(state.counts.skinned)),
+      Stat("materials", "Materials", Format("%zu MToon, %zu MMD, %zu preview", state.counts.mtoon_materials,
+                                         state.counts.mmd_materials, state.counts.preview_materials)),
+      Stat("textures", "Textures", std::to_string(state.counts.textures)),
+      Stat("lights", "Scene lights", std::to_string(state.lights)),
+      Stat("calls", "Draw calls", std::to_string(state.draws.unlit + state.draws.outline +
+                                                 state.draws.opaque + state.draws.transparent)),
+      Stat("unlit", "Unlit draws", std::to_string(state.draws.unlit)),
+      Stat("outline", "Outline draws", std::to_string(state.draws.outline)),
+      Stat("opaque", "Opaque draws", std::to_string(state.draws.opaque)),
+      Stat("transparent", "Transparent draws", std::to_string(state.draws.transparent)),
+      Stat("triangles", "Triangles", std::to_string(state.draws.triangles)),
+      Stat("binds", "Pipeline binds", std::to_string(state.draws.pipeline_binds)),
+      Stat("outlines", "Hull draws", std::to_string(state.outline_draws)),
+      Stat("casters", "Shadow casters", std::to_string(state.shadow_caster_draws))});
+  change.set(n.upload_rows, std::vector<ui::ViewRecord>{
+      Count("topology", "topology", state.topology), Count("points", "points", state.points),
+      Count("materials", "materials", state.materials), Count("textures", "textures", state.textures),
+      Count("skins", "skins", state.skins), Count("poses", "poses", state.poses),
+      Count("morphs", "morph targets", state.morphs),
+      Count("morph-weights", "morph weights", state.morph_weights)});
+  change.set(n.session_rows, std::vector<ui::ViewRecord>{
+      Stat("frames", "Frames rendered", std::to_string(state.frames_rendered)),
+      Stat("pipelines", "Pipelines", std::to_string(state.pipelines_created)),
+      Stat("slots", "Ring slots", Format("%u, %u held", state.slots, state.held)),
+      Stat("handed-off", "Handed off", std::to_string(state.frames_handed_off)),
+      Stat("swapchains", "Swapchain recreates", std::to_string(state.swapchain_recreates)),
+      Stat("sample-changes", "Sample changes", std::to_string(state.sample_changes)),
+      Stat("release-waits", "Release waits", std::to_string(state.release_waits)),
+      Stat("validation", "Validation", Format("%s, %u message(s)", state.validation ? "on" : "off",
+                                           state.validation_messages))});
+  ui::PlotSeries interval{"interval", "Host frame", {}, {0.45F, 0.7F, 1.0F, 1.0F}};
+  for (const double value : intervals_) interval.values.emplace_back(value);
+  change.set(n.frame_series, std::vector<ui::PlotSeries>{std::move(interval)});
+  // A closed section shows nothing, and opening one is input.
+  if (n.morphs_open.read()) MorphRecords(state.scene_values, change);
+  if (n.materials_open.read()) MaterialRecords(state.scene_values, change);
+  SkeletonRecords(state.skeletons, change);
 }
 
 void Panel::Settle() {
@@ -857,6 +866,11 @@ std::vector<PanelAction> Panel::Dispatch(const kumihimo::InputEvent& event) {
       edits_.materials.push_back({*material_, material_base_});
     }
   }
+  // A pointer passing over is no reason to show measurements early; a drag
+  // that edits is.
+  if (!std::holds_alternative<kumihimo::PointerMove>(event.data) || !requested_.empty() ||
+      !edits_.morphs.empty() || !edits_.materials.empty())
+    touched_ = true;
   Settle();
   return std::exchange(requested_, {});
 }
@@ -894,6 +908,7 @@ void Panel::SetSamples(std::uint32_t samples) {
 
 void Panel::SetHidden(bool hidden) {
   if (hidden == names_->ui_hidden.read()) return;
+  touched_ = true;
   if (hidden) {
     hidden_scroll_ = inspector_scroll();
     // Nothing held or hovered outlives the controls.
@@ -1015,7 +1030,7 @@ void Panel::MaterialRecords(const Toon::FrameSnapshot* scene, ui::Change& change
   material_shown_ = scene_values;
 }
 
-void Panel::AvatarRecords(const Toon::viewport::AvatarRuntimeStatus* avatar, ui::Change& change) {
+void Panel::AvatarRecords(const Toon::viewport::AvatarRuntimeStatus* avatar, bool refresh, ui::Change& change) {
   const auto& n = *names_;
   change.set(n.avatar_live, avatar != nullptr);
   if (avatar == nullptr) return;
@@ -1023,6 +1038,7 @@ void Panel::AvatarRecords(const Toon::viewport::AvatarRuntimeStatus* avatar, ui:
   const auto number = [](auto value) { return std::to_string(value); };
   change.set(n.avatar_play_label, std::string(a.playing ? "Pause" : "Play"));
   change.set(n.avatar_error, a.error);
+  if (!refresh) return;
   std::vector<ui::ViewRecord> rows{
       Stat("state", "State", a.stopped ? "Stopped" : a.playing ? "Playing" : "Paused"),
       Stat("tick", "Tick", number(a.physics_steps)),
@@ -1065,12 +1081,15 @@ void Panel::AvatarRecords(const Toon::viewport::AvatarRuntimeStatus* avatar, ui:
   }
   change.set(n.avatar_runtime_rows, std::move(runtime));
   // Keyed by position: two entries may read the same. Built only while their
-  // section is open, as a model can have hundreds.
+  // section is open and when they differ, as a model can have hundreds.
   std::vector<ui::ViewRecord> notes;
   const auto note = [&](std::string text) {
     notes.push_back(Stat("note-" + std::to_string(notes.size()), "", std::move(text)));
   };
-  if (n.avatar_runtime_open.read()) {
+  if (n.avatar_runtime_open.read() &&
+      (shown_mismatches_ != a.mismatches || shown_diagnostics_ != a.diagnostics)) {
+    shown_mismatches_ = a.mismatches;
+    shown_diagnostics_ = a.diagnostics;
     for (const auto& [subject, reason] : a.mismatches) note(subject + ": " + reason);
     for (const auto& [code, count] : a.diagnostics) note(code + " (" + std::to_string(count) + ")");
     change.set(n.avatar_noted, !notes.empty());

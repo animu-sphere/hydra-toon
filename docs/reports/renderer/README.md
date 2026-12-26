@@ -6,6 +6,7 @@ finding gets a new report and a one-line forward note on the old one.
 
 | Report | Subject |
 | --- | --- |
+| [137](137-2026-12-26-kumihimo-inspector-cost.md) | The Kumihimo hosts refresh measurements ten times a second and at once on input: with a dense MMD model playing and every section open, the mean Inspector update fell from 7.4–7.7 to 1.7 ms; 46/46, 46/46 and 42/42 CTests |
 | [136](136-2026-12-26-kumihimo-mmd.md) | GPU handoff policy §14, stage 2: `toon-kumihimo-mmd` plays a live MMD avatar with physics, equal to the native host within 1 of 255 when paused; a script builds its Jolt SDK; 46/46, 46/46 and 42/42 CTests |
 | [135](135-2026-12-26-kumihimo-vrm.md) | GPU handoff policy §14, stage 1: `toon-kumihimo-vrm` plays a live VRM avatar with springs, equal to the native host within 1 of 255 when paused; 46/46 and 42/42 CTests |
 | [134](134-2026-12-26-kumihimo-shadow-views.md) | GPU handoff policy §13, stage 2: the Kumihimo host shows each shadow view, compared with the native viewport on an avatar; previews off cost no GPU time, three take 0.008 ms; 42/42 CTests |

@@ -879,6 +879,8 @@ counts include both color and depth on the CPU path. `--width`, `--height` and
 `--samples` set the window and MSAA. `--sections closed|default|open` starts
 with every section closed, the usual ones open, or every section open, and
 the JSON adds the Inspector's update time and Kumihimo's per-stage profile.
+Outside `--smoke`, the Inspector's measurements refresh ten times a second, and
+at once on input ([report 137](../reports/renderer/137-2026-12-26-kumihimo-inspector-cost.md)).
 [Report 129](../reports/renderer/129-2026-12-26-kumihimo-v0110.md) records the
 current pin, the selectable tables and the scene overlay;
 [report 128](../reports/renderer/128-2026-12-25-kumihimo-v0100.md) Open File, Morphs, Materials, Skeleton and Timing and their
